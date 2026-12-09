@@ -1,0 +1,58 @@
+"""Settings, read from environment variables (the Compose service loads them from .env)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="BUDGET_ROBOT_", env_file=".env", extra="ignore")
+
+    data_dir: Path = Path("/data")
+    drive_folder_name: str = "Budget Robot"
+    drive_folder_id: str = ""  # optional: use this folder instead of finding one by name in My Drive
+    sheet_id: str = ""  # optional: `init` creates the Sheet and remembers its id in state/ids.json
+    poll_minutes: float = 5.0
+    auth_port: int = 8765
+    log_level: str = "INFO"
+
+    # Phase 2 (the model). Read now so one .env serves every phase.
+    ai_swap_url: str = "http://localhost:8080/v1"
+    ai_swap_api_key: str = ""
+
+    @property
+    def secrets_dir(self) -> Path:
+        return self.data_dir / "secrets"
+
+    @property
+    def state_dir(self) -> Path:
+        return self.data_dir / "state"
+
+    @property
+    def client_secret_file(self) -> Path:
+        return self.secrets_dir / "client_secret.json"
+
+    @property
+    def token_file(self) -> Path:
+        return self.secrets_dir / "token.json"
+
+    @property
+    def heartbeat_file(self) -> Path:
+        return self.state_dir / "heartbeat"
+
+    @property
+    def ids_file(self) -> Path:
+        return self.state_dir / "ids.json"
+
+    def load_ids(self) -> dict[str, str]:
+        try:
+            return dict(json.loads(self.ids_file.read_text()))
+        except (FileNotFoundError, ValueError):
+            return {}
+
+    def save_ids(self, ids: dict[str, str]) -> None:
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.ids_file.write_text(json.dumps(ids, indent=2, sort_keys=True))

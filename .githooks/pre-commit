@@ -1,0 +1,7 @@
+#!/bin/sh
+# Blocks a commit that contains personal financial info or secrets. Enable once per clone:
+#   git config core.hooksPath .githooks
+python3 scripts/privacy_scan.py --staged || exit 1
+if command -v gitleaks >/dev/null 2>&1; then
+    gitleaks git --staged --redact --no-banner || exit 1
+fi

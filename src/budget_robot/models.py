@@ -1,0 +1,97 @@
+"""Plain data types shared by the parsers, the pipeline and the Sheet."""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+from dataclasses import dataclass, field
+from decimal import Decimal
+
+
+def mask_account(number: str) -> str:
+    """Keep only the last 4 characters of an account number, so full numbers never reach the Sheet or logs."""
+    digits = "".join(ch for ch in number if ch.isalnum())
+    return digits[-4:] if digits else ""
+
+
+@dataclass
+class Account:
+    institution: str = ""
+    last4: str = ""
+    type: str = ""  # checking, savings, credit card, ...
+    name: str = ""  # a name given in the Accounts tab or a profile wins over the generated one
+
+    @property
+    def key(self) -> str:
+        """Stable identity used for duplicate checks; renaming the account in the Sheet doesn't change it."""
+        return "|".join((self.institution, self.type, self.last4))
+
+    @property
+    def label(self) -> str:
+        if self.name:
+            return self.name
+        parts = [p for p in (self.institution, self.type) if p]
+        base = " ".join(parts) or "Account"
+        return f"{base} ••{self.last4}" if self.last4 else base
+
+
+@dataclass
+class Transaction:
+    date: dt.date
+    amount: Decimal  # negative = money out
+    payee_raw: str
+    account: str  # Account.label, or the name set in the Accounts tab
+    account_key: str = ""  # Account.key
+    memo: str = ""
+    fitid: str = ""  # the bank's own transaction id (OFX), when there is one
+    txn_type: str = ""
+    # filled in by the pipeline
+    id: str = ""
+    payee: str = ""
+    category: str = ""
+    subcategory: str = ""
+    status: str = ""
+    confidence: str = ""
+    rule_id: str = ""
+    transfer_id: str = ""
+    source_file: str = ""
+    notes: str = ""
+
+    @property
+    def month(self) -> str:
+        return self.date.strftime("%Y-%m")
+
+
+@dataclass
+class Statement:
+    """What one parser returns for one account in one file."""
+
+    account: Account
+    transactions: list[Transaction] = field(default_factory=list)
+    balance: Decimal | None = None
+    balance_date: dt.date | None = None
+    start: dt.date | None = None
+    end: dt.date | None = None
+    notes: list[str] = field(default_factory=list)
+
+
+def assign_ids(transactions: list[Transaction]) -> None:
+    """Give every transaction a stable id used to skip duplicates.
+
+    The bank's FITID is used when there is one. Otherwise the id hashes account, date, amount and payee, plus a
+    counter for identical rows in the same file (two equal coffees on one day stay two rows, and re-importing
+    the same file, or an overlapping one, still produces the same ids).
+    """
+    seen: dict[str, int] = {}
+    for t in transactions:
+        if t.fitid:
+            key = f"fitid|{t.account_key or t.account}|{t.fitid}"
+            prefix = "f"
+        else:
+            payee = " ".join(t.payee_raw.upper().split())
+            base = f"{t.account_key or t.account}|{t.date.isoformat()}|{t.amount}|{payee}"
+            n = seen.get(base, 0)
+            seen[base] = n + 1
+            key = f"{base}|{n}"
+            prefix = "h"
+        t.id = prefix + hashlib.sha256(key.encode()).hexdigest()[:15]

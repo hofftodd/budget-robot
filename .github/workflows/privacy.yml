@@ -1,0 +1,23 @@
+name: Privacy scan
+# Every push and pull request, on every branch: no personal financial info or secrets in this public repo.
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Personal info and statement files
+        run: python3 scripts/privacy_scan.py
+        env:
+          # Optional repository secret: private words (names, street, employer, account digits), one per line.
+          PRIVACY_DENYLIST: ${{ secrets.PRIVACY_DENYLIST }}
+      - name: Secrets in the full git history (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

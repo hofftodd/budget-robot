@@ -1,0 +1,483 @@
+"""Reading and writing the Budget Sheet.
+
+`SheetStore` is the small set of operations the worker needs. `GoogleSheetStore` talks to the Sheets API and
+`MemorySheetStore` keeps tabs in memory for tests. `Book` builds the worker's view (rules, profiles, accounts,
+known ids) on top of either.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import re
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any, Protocol
+
+from budget_robot import schema
+from budget_robot.categorize import Rule, to_decimal
+from budget_robot.models import Account, Transaction
+from budget_robot.parsers.tabular import Profile
+
+
+class Formula(str):
+    """A value written as a formula. Every other string is written as plain text."""
+
+
+Row = dict[str, Any]
+
+
+@dataclass
+class Record:
+    row: int  # 1-based Sheet row number
+    values: dict[str, str]
+
+    def get(self, key: str, default: str = "") -> str:
+        value = self.values.get(key)
+        return default if value is None else str(value)
+
+
+class SheetStore(Protocol):
+    def tab_names(self) -> list[str]: ...
+    def add_tab(self, name: str, headers: list[str]) -> None: ...
+    def read(self, tab: str) -> list[Record]: ...
+    def append(self, tab: str, rows: list[Row]) -> int:
+        """Append rows; return the Sheet row number of the first one."""
+        ...
+
+    def update(self, tab: str, updates: list[tuple[int, Row]]) -> None: ...
+
+
+def cell_value(value: Any) -> Any:
+    """Turn a Python value into what's sent to Sheets. Text can never become a formula by accident."""
+    if value is None:
+        return ""
+    if isinstance(value, Formula):
+        return str(value)
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    if isinstance(value, (int, float)):
+        return value
+    if isinstance(value, (dt.date, dt.datetime)):
+        return value.isoformat(sep=" ", timespec="minutes") if isinstance(value, dt.datetime) else value.isoformat()
+    text = str(value)
+    if text[:1] in ("=", "+", "-", "@", "'"):
+        return "'" + text
+    return text
+
+
+# ------------------------------------------------------------------------------------------------ in memory
+
+
+class MemorySheetStore:
+    def __init__(self) -> None:
+        self.tabs: dict[str, list[list[Any]]] = {}
+
+    def tab_names(self) -> list[str]:
+        return list(self.tabs)
+
+    def add_tab(self, name: str, headers: list[str]) -> None:
+        self.tabs[name] = [list(headers)]
+
+    def headers(self, tab: str) -> list[str]:
+        return [str(h) for h in self.tabs[tab][0]]
+
+    def read(self, tab: str) -> list[Record]:
+        rows = self.tabs[tab]
+        headers = self.headers(tab)
+        out = []
+        for i, row in enumerate(rows[1:], start=2):
+            values = {h: ("" if j >= len(row) else _unquote(row[j])) for j, h in enumerate(headers)}
+            out.append(Record(i, values))
+        return out
+
+    def append(self, tab: str, rows: list[Row]) -> int:
+        headers = self.headers(tab)
+        first = len(self.tabs[tab]) + 1
+        for r in rows:
+            self.tabs[tab].append([cell_value(r.get(h)) for h in headers])
+        return first
+
+    def update(self, tab: str, updates: list[tuple[int, Row]]) -> None:
+        headers = self.headers(tab)
+        for row_number, values in updates:
+            row = self.tabs[tab][row_number - 1]
+            for key, value in values.items():
+                j = headers.index(key)
+                while len(row) <= j:
+                    row.append("")
+                row[j] = cell_value(value)
+
+
+def _unquote(value: Any) -> str:
+    text = str(value)
+    if text.startswith("'"):
+        return text[1:]
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return text
+
+
+# ------------------------------------------------------------------------------------------------ Google
+
+
+class GoogleSheetStore:
+    def __init__(self, service: Any, spreadsheet_id: str) -> None:
+        self.api = service.spreadsheets()
+        self.id = spreadsheet_id
+        self._headers: dict[str, list[str]] = {}
+
+    def _sheet_ids(self) -> dict[str, int]:
+        meta = self.api.get(spreadsheetId=self.id, fields="sheets.properties").execute()
+        return {s["properties"]["title"]: s["properties"]["sheetId"] for s in meta.get("sheets", [])}
+
+    def tab_names(self) -> list[str]:
+        return list(self._sheet_ids())
+
+    def add_tab(self, name: str, headers: list[str]) -> None:
+        reply = self.api.batchUpdate(
+            spreadsheetId=self.id,
+            body={"requests": [{"addSheet": {"properties": {"title": name, "gridProperties": {"frozenRowCount": 1}}}}]},
+        ).execute()
+        sheet_id = reply["replies"][0]["addSheet"]["properties"]["sheetId"]
+        self.api.values().update(
+            spreadsheetId=self.id, range=f"'{name}'!A1", valueInputOption="RAW", body={"values": [headers]}
+        ).execute()
+        requests: list[dict[str, Any]] = [
+            {
+                "repeatCell": {
+                    "range": {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": 1},
+                    "cell": {"userEnteredFormat": {"textFormat": {"bold": True}}},
+                    "fields": "userEnteredFormat.textFormat.bold",
+                }
+            }
+        ]
+        for col in ("date", "balance_date"):
+            if col in headers:
+                j = headers.index(col)
+                requests.append(
+                    {
+                        "repeatCell": {
+                            "range": {
+                                "sheetId": sheet_id,
+                                "startRowIndex": 1,
+                                "startColumnIndex": j,
+                                "endColumnIndex": j + 1,
+                            },
+                            "cell": {"userEnteredFormat": {"numberFormat": {"type": "DATE", "pattern": "yyyy-mm-dd"}}},
+                            "fields": "userEnteredFormat.numberFormat",
+                        }
+                    }
+                )
+        self.api.batchUpdate(spreadsheetId=self.id, body={"requests": requests}).execute()
+        self._headers[name] = list(headers)
+
+    def _read_values(self, tab: str) -> list[list[Any]]:
+        result = (
+            self.api.values()
+            .get(
+                spreadsheetId=self.id,
+                range=f"'{tab}'",
+                valueRenderOption="UNFORMATTED_VALUE",
+                dateTimeRenderOption="FORMATTED_STRING",
+            )
+            .execute()
+        )
+        values: list[list[Any]] = result.get("values", [])
+        return values
+
+    def headers(self, tab: str) -> list[str]:
+        if tab not in self._headers:
+            values = self._read_values(tab)
+            self._headers[tab] = [str(h).strip() for h in values[0]] if values else []
+        return self._headers[tab]
+
+    def read(self, tab: str) -> list[Record]:
+        values = self._read_values(tab)
+        if not values:
+            return []
+        headers = [str(h).strip() for h in values[0]]
+        self._headers[tab] = headers
+        out = []
+        for i, row in enumerate(values[1:], start=2):
+            out.append(Record(i, {h: ("" if j >= len(row) else _unquote(row[j])) for j, h in enumerate(headers)}))
+        return out
+
+    def append(self, tab: str, rows: list[Row]) -> int:
+        if not rows:
+            return 0
+        headers = self.headers(tab)
+        body = {"values": [[cell_value(r.get(h)) for h in headers] for r in rows]}
+        reply = (
+            self.api.values()
+            .append(
+                spreadsheetId=self.id,
+                range=f"'{tab}'!A1",
+                valueInputOption="USER_ENTERED",
+                insertDataOption="INSERT_ROWS",
+                body=body,
+            )
+            .execute()
+        )
+        match = re.search(r"![A-Z]+(\d+)", reply.get("updates", {}).get("updatedRange", ""))
+        return int(match.group(1)) if match else 0
+
+    def update(self, tab: str, updates: list[tuple[int, Row]]) -> None:
+        if not updates:
+            return
+        headers = self.headers(tab)
+        data = []
+        for row_number, values in updates:
+            for key, value in values.items():
+                col = schema.col_letter(headers.index(key))
+                data.append({"range": f"'{tab}'!{col}{row_number}", "values": [[cell_value(value)]]})
+        self.api.values().batchUpdate(
+            spreadsheetId=self.id, body={"valueInputOption": "USER_ENTERED", "data": data}
+        ).execute()
+
+
+# ------------------------------------------------------------------------------------------------ the worker's view
+
+
+def parse_sheet_date(value: str) -> dt.date | None:
+    value = value.strip()
+    for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%Y-%m-%d %H:%M", "%m/%d/%y"):
+        try:
+            return dt.datetime.strptime(value, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def truthy(value: str) -> bool | None:
+    v = value.strip().lower()
+    if v in ("true", "yes", "y", "1", "x"):
+        return True
+    if v in ("false", "no", "n", "0"):
+        return False
+    return None
+
+
+class Book:
+    """The worker's view of the Sheet."""
+
+    def __init__(self, store: SheetStore) -> None:
+        self.store = store
+
+    # -- template
+
+    def ensure_template(self) -> list[str]:
+        """Add any missing tabs, seeded with defaults. Returns the tabs that were added."""
+        existing = set(self.store.tab_names())
+        added = []
+        for tab in schema.TAB_ORDER:
+            if tab in existing:
+                continue
+            self.store.add_tab(tab, schema.TABS[tab])
+            added.append(tab)
+            if tab == schema.CATEGORIES:
+                self.store.append(
+                    tab, [{"category": c, "subcategory": s, "kind": k} for c, s, k in schema.DEFAULT_CATEGORIES]
+                )
+            if tab == schema.BUDGET:
+                parents = []
+                for c, _s, k in schema.DEFAULT_CATEGORIES:
+                    if k == "expense" and c not in parents:
+                        parents.append(c)
+                rows = []
+                for i, c in enumerate(parents, start=2):
+                    formulas = {k: Formula(v) for k, v in schema.budget_formulas(i).items()}
+                    rows.append({"category": c, "monthly_target": "", **formulas})
+                self.store.append(tab, rows)
+        return added
+
+    # -- reads
+
+    def rules(self) -> list[Rule]:
+        out = []
+        for _i, r in enumerate(self.store.read(schema.RULES)):
+            if not r.get("pattern").strip():
+                continue
+            out.append(
+                Rule(
+                    id=r.get("id") or f"row{r.row}",
+                    pattern=r.get("pattern").strip(),
+                    match_type=r.get("match_type"),
+                    category=r.get("category").strip(),
+                    subcategory=r.get("subcategory").strip(),
+                    min_amount=to_decimal(r.get("min_amount")),
+                    max_amount=to_decimal(r.get("max_amount")),
+                    account=r.get("account").strip(),
+                    created_by=r.get("created_by") or "you",
+                )
+            )
+        return out
+
+    def profiles(self) -> dict[str, Profile]:
+        out = {}
+        for r in self.store.read(schema.PROFILES):
+            fp = r.get("fingerprint").strip()
+            if not fp:
+                continue
+            try:
+                columns = {k: int(v) for k, v in json.loads(r.get("columns") or "{}").items()}
+            except (ValueError, TypeError, AttributeError):
+                continue
+            negate = truthy(r.get("negate"))
+            out[fp] = Profile(
+                fingerprint=fp,
+                name=r.get("name"),
+                account=r.get("account").strip(),
+                institution=r.get("institution").strip(),
+                negate=bool(negate),
+                date_format=r.get("date_format"),
+                columns=columns,
+                created_by=r.get("created_by") or "auto",
+                negate_confirmed=negate is not None,
+            )
+        return out
+
+    def accounts(self) -> dict[str, Record]:
+        return {r.get("key"): r for r in self.store.read(schema.ACCOUNTS) if r.get("key")}
+
+    def imported_checksums(self) -> set[str]:
+        return {r.get("md5") for r in self.store.read(schema.IMPORTS) if r.get("md5") and r.get("status") == "imported"}
+
+    def transactions(self) -> list[Record]:
+        return self.store.read(schema.TRANSACTIONS)
+
+    # -- writes
+
+    def add_profile(self, p: Profile, negate_unknown: bool = False) -> None:
+        """Save a layout. With negate_unknown, negate is left blank for you to fill in."""
+        self.store.append(
+            schema.PROFILES,
+            [
+                {
+                    "fingerprint": p.fingerprint,
+                    "name": p.name,
+                    "account": p.account,
+                    "institution": p.institution,
+                    "negate": "" if negate_unknown else p.negate,
+                    "date_format": p.date_format,
+                    "columns": p.columns_json(),
+                    "created_by": "auto",
+                }
+            ],
+        )
+
+    def add_transactions(self, txns: list[Transaction], now: dt.datetime) -> int:
+        """Append transactions; return the row number of the first."""
+        if not txns:
+            return 0
+        return self.store.append(
+            schema.TRANSACTIONS,
+            [
+                {
+                    "id": t.id,
+                    "date": t.date,
+                    "month": t.month,
+                    "account": t.account,
+                    "payee": t.payee,
+                    "amount": t.amount,
+                    "category": t.category,
+                    "subcategory": t.subcategory,
+                    "status": t.status,
+                    "confidence": t.confidence,
+                    "transfer_id": t.transfer_id,
+                    "notes": t.notes,
+                    "payee_raw": t.payee_raw,
+                    "memo": t.memo,
+                    "source_file": t.source_file,
+                    "imported_at": now,
+                    "ai_category": t.category,
+                    "rule_id": t.rule_id,
+                }
+                for t in txns
+            ],
+        )
+
+    def update_transactions(self, updates: list[tuple[int, Transaction]]) -> None:
+        self.store.update(
+            schema.TRANSACTIONS,
+            [
+                (
+                    row,
+                    {
+                        "category": t.category,
+                        "subcategory": t.subcategory,
+                        "status": t.status,
+                        "confidence": t.confidence,
+                        "transfer_id": t.transfer_id,
+                        "ai_category": t.category,
+                    },
+                )
+                for row, t in updates
+            ],
+        )
+
+    def upsert_account(
+        self,
+        account: Account,
+        name: str,
+        balance: Decimal | None,
+        balance_date: dt.date | None,
+        now: dt.datetime,
+        known: dict[str, Record],
+    ) -> None:
+        rec = known.get(account.key)
+        if rec is None:
+            row = {
+                "account": name,
+                "institution": account.institution,
+                "type": account.type,
+                "last4": account.last4,
+                "balance": balance,
+                "balance_date": balance_date,
+                "source": "statements",
+                "updated_at": now,
+                "key": account.key,
+            }
+            self.store.append(schema.ACCOUNTS, [row])
+            known[account.key] = Record(-1, {k: str(cell_value(v)) for k, v in row.items()})
+            return
+        if balance is None or balance_date is None or rec.row < 0:
+            return
+        current = parse_sheet_date(rec.get("balance_date"))
+        if current is None or balance_date >= current:
+            self.store.update(
+                schema.ACCOUNTS, [(rec.row, {"balance": balance, "balance_date": balance_date, "updated_at": now})]
+            )
+            rec.values.update({"balance": str(balance), "balance_date": balance_date.isoformat()})
+
+    def log_import(
+        self,
+        *,
+        now: dt.datetime,
+        file_name: str,
+        status: str,
+        rows_added: int = 0,
+        duplicates: int = 0,
+        accounts: str = "",
+        message: str = "",
+        file_id: str = "",
+        md5: str = "",
+    ) -> None:
+        self.store.append(
+            schema.IMPORTS,
+            [
+                {
+                    "imported_at": now,
+                    "file_name": file_name,
+                    "status": status,
+                    "rows_added": rows_added,
+                    "duplicates": duplicates,
+                    "accounts": accounts,
+                    "message": message,
+                    "file_id": file_id,
+                    "md5": md5,
+                }
+            ],
+        )

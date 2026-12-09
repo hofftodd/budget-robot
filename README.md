@@ -1,0 +1,131 @@
+# Budget Robot
+
+Drop bank statements into a Google Drive folder; they become categorized rows in a Google Sheet that everyone in
+your household can use. A small worker in Docker on any always-on Linux box does the reading. Later phases add your local models
+(through ai-swap) for PDFs, unfamiliar layouts and categorizing, and learn from your corrections.
+
+## What Phase 1 does
+
+- Watches `Budget Robot/New/` in your Drive every 5 minutes.
+- Reads **OFX, QFX and QBO** exactly (QBO is OFX under another name), and **CSV, XLSX and XLS**, including the
+  ".xls" files many banks send that are really HTML or text. Spreadsheet layouts are recognised from their header
+  row and remembered in the **Profiles** tab.
+- Skips anything already imported: the same file twice, or overlapping statements. OFX files use the bank's own
+  transaction ids; other files use account, date, amount and payee.
+- Cleans payee names (`POS PURCHASE KROGER #0412` becomes `Kroger`) and categorizes with your **Rules** tab.
+  Anything no rule covers is marked `needs review`.
+- Tags moves between your own accounts (a transfer out of checking and the matching card payment) as `Transfer`,
+  so they aren't counted as spending.
+- Keeps each account's latest balance in **Accounts**, and records every file in **Imports**.
+- Files the statement into `Processed/<year>/`, or `Failed/` with the reason in the file's Drive description.
+- PDFs wait in `New/` until Phase 3.
+
+Full account numbers are never stored: only the last 4 digits.
+
+## The Sheet
+
+| Tab | What it's for |
+|---|---|
+| Transactions | One row per transaction. Edit `category`, `subcategory` and `notes` freely. Set `status` to `reviewed` once you've checked a row. |
+| Budget | Put a monthly target per category in `monthly_target`; this month's and last month's spending fill in. |
+| Categories | Your categories. Add, rename or remove rows. |
+| Rules | `pattern` + `match_type` (`exact`, `starts with`, `contains`, `regex`) → `category`. Optional `min_amount`/`max_amount` (the amount's size) and `account`. The most specific rule wins. |
+| Accounts | Rename an account in the `account` column; later imports use your name. Don't change `key`. |
+| Imports | What happened to each file. |
+| Profiles | Spreadsheet layouts. Set `account` for a bank export that has no account column, and `negate` to `TRUE` for exports that show money out as positive. |
+
+The worker finds columns by their header names, so you can add your own columns at the right.
+
+**Card exports with positive charges.** When a new spreadsheet layout has mostly positive amounts, the file goes to
+`Failed/` and its row in Profiles has `negate` blank. Set it to `TRUE` (charges are positive) or `FALSE`, then move
+the file back to `New/`.
+
+## Setup on your Docker host
+
+### 1. Google setup (once, about 10 minutes)
+
+1. At <https://console.cloud.google.com/>, create a project, for example "Budget Robot".
+2. **APIs & Services → Library**: enable the Google Drive API, Google Sheets API and Google Docs API.
+3. **Google Auth Platform → Branding**: app name "Budget Robot", your email as support and developer contact.
+   **Audience**: External. Then **Publish app** so it's "In production". It stays unverified, which is fine for
+   your own use; you'll click through one warning when signing in. (In "Testing", Google expires the sign-in
+   every 7 days.)
+4. **Clients → Create client → Desktop app**. Download the JSON file.
+
+### 2. The worker
+
+```bash
+git clone https://github.com/hofftodd/budget-robot && cd budget-robot
+cp .env.example .env                       # adjust TZ if needed
+mkdir -p data/secrets data/state && chmod 700 data/secrets
+cp ~/Downloads/client_secret_*.json data/secrets/client_secret.json
+sudo chown -R 1000:1000 data               # the container runs as uid 1000
+docker compose build
+```
+
+Sign in once. From your laptop, open an SSH tunnel so Google's sign-in page can hand the result back:
+
+```bash
+ssh -L 8765:localhost:8765 your-docker-host
+# then, in that session, in the budget-robot folder:
+docker compose run --rm -p 127.0.0.1:8765:8765 worker auth
+```
+
+Open the link it prints in your laptop's browser and approve. Then create the folders and the Sheet, and start it:
+
+```bash
+docker compose run --rm worker init        # prints the Sheet and folder links
+docker compose up -d
+docker compose logs -f                     # watch the first imports
+```
+
+Share the **Budget Robot** folder and the **Budget Robot** Sheet with anyone else in the household as Editor. They
+can drop files into `New/` and edit categories too.
+
+### Day to day
+
+- Drop statements into `New/`. Within 5 minutes they're in the Sheet.
+- `docker compose run --rm worker run-once` imports right away.
+- `docker ps` shows the container as unhealthy if no poll has succeeded for 30 minutes (for example, an expired
+  sign-in: run `auth` again).
+
+## Development
+
+```bash
+uv sync
+git config core.hooksPath .githooks      # privacy scan before every commit
+uv run pytest -q && uv run ruff check && uv run ruff format --check && uv run mypy src
+```
+
+### Keeping personal info out of this public repo
+
+`scripts/privacy_scan.py` fails on statement files, Google credentials and tokens, emails, SSNs, card numbers that
+pass the Luhn check, bank routing numbers, other long numbers outside the test fixtures, and words from a private
+denylist. It runs in the pre-commit hook (with gitleaks too, if installed) and in the **Privacy scan** workflow on
+every push and pull request, which also runs gitleaks over the whole history. Its findings never print the value
+itself, since CI logs here are public.
+
+Your private denylist (your names, street, employer, real account digits) never goes in the repo: add it as a
+repository secret named `PRIVACY_DENYLIST`, one entry per line, and locally in `~/.config/budget-robot/denylist`.
+
+Tests run against in-memory stand-ins for Drive and the Sheet, with fake statements in `tests/fixtures/`.
+
+```
+src/budget_robot/
+  cli.py          auth, init, run-once, serve, healthcheck
+  pipeline.py     one pass over New/
+  parsers/        ofx.py (OFX/QFX/QBO), tabular.py (CSV/XLSX/XLS + profiles)
+  categorize.py   payee clean-up and rules
+  transfers.py    pairing transfers between your accounts
+  sheet.py        Sheet reads and writes (Google and in-memory)
+  drive.py        Drive folders (Google and in-memory)
+  schema.py       tabs, columns, default categories, Budget formulas
+  google_auth.py  OAuth sign-in and token storage
+```
+
+## Next phases
+
+2. ai-swap: the model categorizes what rules don't cover, proposes profiles for new layouts, and corrections become
+   rules.
+3. PDFs: utility bills and pay stubs, OCR for scans, balance checks.
+4. Investments, dashboard charts and monthly summary Docs.
