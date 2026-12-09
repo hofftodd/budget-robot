@@ -122,11 +122,21 @@ def cmd_healthcheck(settings: Settings) -> int:
     return 0 if age <= limit else 1
 
 
+def cmd_set_targets(settings: Settings) -> int:
+    pipeline, _, _ = _connect(settings)
+    done = pipeline.book.fill_targets(overwrite="--overwrite" in sys.argv)
+    for category, amount in done:
+        print(f"{category}: {amount:,.0f} a month")
+    print(f"Set {len(done)} target(s) from your 12-month averages." if done else "No blank targets with history yet.")
+    return 0
+
+
 COMMANDS = {
     "auth": (cmd_auth, "sign in to Google once"),
     "init": (cmd_init, "create the Drive folders and the Sheet"),
     "run-once": (cmd_run_once, "import what's in New/ now"),
     "serve": (cmd_serve, "keep watching New/"),
+    "set-targets": (cmd_set_targets, "fill blank Budget targets from 12-month averages (--overwrite: all)"),
     "healthcheck": (cmd_healthcheck, "exit 0 if a poll succeeded recently"),
 }
 
@@ -135,7 +145,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="budget-robot", description="Statements in Drive -> Budget Sheet.")
     sub = parser.add_subparsers(dest="command", required=True)
     for name, (_, help_text) in COMMANDS.items():
-        sub.add_parser(name, help=help_text)
+        p = sub.add_parser(name, help=help_text)
+        if name == "set-targets":
+            p.add_argument("--overwrite", action="store_true", help="replace targets you've already set")
     args = parser.parse_args(argv)
     settings = Settings()
     logging.basicConfig(level=settings.log_level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")

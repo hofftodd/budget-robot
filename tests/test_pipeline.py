@@ -132,3 +132,31 @@ def test_text_cannot_become_a_formula(env, fixture_bytes):
     col = schema.TABS[schema.TRANSACTIONS].index("payee_raw")
     raw_cells = [row[col] for row in store.tabs[schema.TRANSACTIONS][1:]]
     assert '\'=HYPERLINK("http://evil")' in raw_cells
+
+
+def test_budget_rows_have_benchmarks(env):
+    _, _, store, _, _ = env
+    budget = {r["category"]: r for r in rows(store, schema.BUDGET)}
+    assert budget["Food"]["national_avg_monthly"] == "939"
+    assert budget["Travel"]["national_avg_monthly"] == ""
+    assert "Income" not in budget and "Transfer" not in budget
+    assert budget["Housing"]["suggested_target"] == '=IF($E2<=0,"",CEILING($E2,10))'
+
+
+def test_fill_targets(env):
+    _, _, store, book, _ = env
+    recs = store.read(schema.BUDGET)
+    food = next(r for r in recs if r.get("category") == "Food")
+    travel = next(r for r in recs if r.get("category") == "Travel")
+    housing = next(r for r in recs if r.get("category") == "Housing")
+    # Stand in for what Sheets computes: suggestions from history.
+    store.update(
+        schema.BUDGET,
+        [
+            (food.row, {"suggested_target": 870}),
+            (travel.row, {"suggested_target": 300}),
+            (housing.row, {"suggested_target": 2000, "monthly_target": 1900}),
+        ],
+    )
+    assert sorted(book.fill_targets()) == [("Food", 870), ("Travel", 300)]
+    assert book.fill_targets(overwrite=True) == [("Housing", 2000), ("Food", 870), ("Travel", 300)]

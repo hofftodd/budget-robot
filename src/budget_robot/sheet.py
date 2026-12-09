@@ -154,23 +154,40 @@ class GoogleSheetStore:
                 }
             }
         ]
-        for col in ("date", "balance_date"):
-            if col in headers:
-                j = headers.index(col)
-                requests.append(
-                    {
-                        "repeatCell": {
-                            "range": {
-                                "sheetId": sheet_id,
-                                "startRowIndex": 1,
-                                "startColumnIndex": j,
-                                "endColumnIndex": j + 1,
-                            },
-                            "cell": {"userEnteredFormat": {"numberFormat": {"type": "DATE", "pattern": "yyyy-mm-dd"}}},
-                            "fields": "userEnteredFormat.numberFormat",
-                        }
+        money = {
+            "amount",
+            "balance",
+            "monthly_target",
+            "this_month",
+            "last_month",
+            "avg_12_months",
+            "suggested_target",
+            "remaining_this_month",
+            "national_avg_monthly",
+        }
+        for j, col in enumerate(headers):
+            if col in ("date", "balance_date"):
+                fmt = {"type": "DATE", "pattern": "yyyy-mm-dd"}
+            elif col.endswith("_share"):
+                fmt = {"type": "PERCENT", "pattern": "0.0%"}
+            elif col in money:
+                fmt = {"type": "NUMBER", "pattern": "#,##0.00"}
+            else:
+                continue
+            requests.append(
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 1,
+                            "startColumnIndex": j,
+                            "endColumnIndex": j + 1,
+                        },
+                        "cell": {"userEnteredFormat": {"numberFormat": fmt}},
+                        "fields": "userEnteredFormat.numberFormat",
                     }
-                )
+                }
+            )
         self.api.batchUpdate(spreadsheetId=self.id, body={"requests": requests}).execute()
         self._headers[name] = list(headers)
 
@@ -289,7 +306,16 @@ class Book:
                 rows = []
                 for i, c in enumerate(parents, start=2):
                     formulas = {k: Formula(v) for k, v in schema.budget_formulas(i).items()}
-                    rows.append({"category": c, "monthly_target": "", **formulas})
+                    national = schema.BENCHMARKS.get(c)
+                    rows.append(
+                        {
+                            "category": c,
+                            "monthly_target": "",
+                            **formulas,
+                            "national_avg_monthly": national[0] if national else "",
+                            "national_share": national[1] if national else "",
+                        }
+                    )
                 self.store.append(tab, rows)
         return added
 
@@ -349,6 +375,24 @@ class Book:
         return self.store.read(schema.TRANSACTIONS)
 
     # -- writes
+
+    def fill_targets(self, overwrite: bool = False) -> list[tuple[str, Decimal]]:
+        """Copy each category's suggested target (its 12-month average, rounded up to $10) into monthly_target.
+
+        Only blank targets are filled unless overwrite is set. Returns what was set.
+        """
+        updates: list[tuple[int, Row]] = []
+        done: list[tuple[str, Decimal]] = []
+        for r in self.store.read(schema.BUDGET):
+            suggested = to_decimal(r.get("suggested_target"))
+            if suggested is None or suggested <= 0:
+                continue
+            if r.get("monthly_target").strip() and not overwrite:
+                continue
+            updates.append((r.row, {"monthly_target": suggested}))
+            done.append((r.get("category"), suggested))
+        self.store.update(schema.BUDGET, updates)
+        return done
 
     def add_profile(self, p: Profile, negate_unknown: bool = False) -> None:
         """Save a layout. With negate_unknown, negate is left blank for you to fill in."""

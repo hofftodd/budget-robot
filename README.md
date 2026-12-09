@@ -27,7 +27,7 @@ Full account numbers are never stored: only the last 4 digits.
 | Tab | What it's for |
 |---|---|
 | Transactions | One row per transaction. Edit `category`, `subcategory` and `notes` freely. Set `status` to `reviewed` once you've checked a row. |
-| Budget | Put a monthly target per category in `monthly_target`; this month's and last month's spending fill in. |
+| Budget | One row per spending category: your `monthly_target`, this month and last month, your 12-month average and a `suggested_target` from it, what's left this month, your share of total spending, and the national average for comparison. |
 | Categories | Your categories. Add, rename or remove rows. |
 | Rules | `pattern` + `match_type` (`exact`, `starts with`, `contains`, `regex`) → `category`. Optional `min_amount`/`max_amount` (the amount's size) and `account`. The most specific rule wins. |
 | Accounts | Rename an account in the `account` column; later imports use your name. Don't change `key`. |
@@ -35,6 +35,13 @@ Full account numbers are never stored: only the last 4 digits.
 | Profiles | Spreadsheet layouts. Set `account` for a bank export that has no account column, and `negate` to `TRUE` for exports that show money out as positive. |
 
 The worker finds columns by their header names, so you can add your own columns at the right.
+
+**Categories and targets.** The default categories follow the groups of the U.S. Bureau of Labor Statistics
+[Consumer Expenditure Survey](https://www.bls.gov/news.release/cesan.htm), with subcategories like those in common
+budgeting apps. The Budget tab shows the survey's 2025 averages per household (`national_avg_monthly`,
+`national_share`) as a reference point. Your own history is the better guide: backfill about a year of statements,
+then run `docker compose run --rm worker set-targets` to copy each category's suggested target (its 12-month
+average, rounded up to $10) into any blank `monthly_target`. Adjust them by hand from there.
 
 **Card exports with positive charges.** When a new spreadsheet layout has mostly positive amounts, the file goes to
 `Failed/` and its row in Profiles has `negate` blank. Set it to `TRUE` (charges are positive) or `FALSE`, then move

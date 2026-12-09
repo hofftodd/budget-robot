@@ -35,7 +35,18 @@ TABS: dict[str, list[str]] = {
         "ai_category",
         "rule_id",
     ],
-    BUDGET: ["category", "monthly_target", "this_month", "last_month", "remaining_this_month"],
+    BUDGET: [
+        "category",
+        "monthly_target",
+        "this_month",
+        "last_month",
+        "avg_12_months",
+        "suggested_target",
+        "remaining_this_month",
+        "your_share",
+        "national_avg_monthly",
+        "national_share",
+    ],
     CATEGORIES: ["category", "subcategory", "kind"],
     RULES: [
         "id",
@@ -67,46 +78,96 @@ TABS: dict[str, list[str]] = {
 # Order of tabs in a new Sheet.
 TAB_ORDER = [TRANSACTIONS, BUDGET, CATEGORIES, RULES, ACCOUNTS, IMPORTS, PROFILES]
 
-# kind: expense, income or transfer. Budget rows are made for the expense categories.
+# Default categories: (category, subcategory, kind). kind is expense, income or transfer; the Budget tab gets one
+# row per expense category. The groups follow the U.S. Bureau of Labor Statistics Consumer Expenditure Survey, so
+# your spending lines up with the national benchmarks below, and the subcategories follow common budgeting apps.
 DEFAULT_CATEGORIES: list[tuple[str, str, str]] = [
     ("Income", "Paycheck", "income"),
+    ("Income", "Bonus", "income"),
     ("Income", "Interest & dividends", "income"),
-    ("Income", "Refunds", "income"),
+    ("Income", "Refunds & reimbursements", "income"),
     ("Income", "Other income", "income"),
     ("Housing", "Mortgage or rent", "expense"),
     ("Housing", "Property tax", "expense"),
+    ("Housing", "HOA fees", "expense"),
     ("Housing", "Home insurance", "expense"),
     ("Housing", "Maintenance & repairs", "expense"),
+    ("Housing", "Home improvement", "expense"),
     ("Utilities", "Electric", "expense"),
-    ("Utilities", "Gas", "expense"),
+    ("Utilities", "Gas & heating fuel", "expense"),
     ("Utilities", "Water & sewer", "expense"),
-    ("Utilities", "Trash", "expense"),
-    ("Utilities", "Internet", "expense"),
+    ("Utilities", "Trash & recycling", "expense"),
+    ("Utilities", "Internet & TV", "expense"),
     ("Utilities", "Phone", "expense"),
+    ("Household", "Supplies", "expense"),
+    ("Household", "Furniture & appliances", "expense"),
+    ("Household", "Services (cleaning, lawn, security)", "expense"),
     ("Food", "Groceries", "expense"),
     ("Food", "Restaurants", "expense"),
-    ("Transportation", "Fuel", "expense"),
+    ("Food", "Coffee & snacks", "expense"),
+    ("Food", "Alcohol", "expense"),
     ("Transportation", "Car payment", "expense"),
+    ("Transportation", "Fuel & charging", "expense"),
     ("Transportation", "Car insurance", "expense"),
-    ("Transportation", "Maintenance", "expense"),
-    ("Health", "Medical", "expense"),
+    ("Transportation", "Maintenance & repairs", "expense"),
+    ("Transportation", "Registration & fees", "expense"),
+    ("Transportation", "Parking & tolls", "expense"),
+    ("Transportation", "Rideshare & transit", "expense"),
+    ("Health", "Health insurance", "expense"),
+    ("Health", "Doctors & dental", "expense"),
     ("Health", "Pharmacy", "expense"),
-    ("Health", "Insurance", "expense"),
-    ("Shopping", "General", "expense"),
-    ("Shopping", "Clothing", "expense"),
-    ("Shopping", "Household", "expense"),
-    ("Subscriptions", "", "expense"),
-    ("Entertainment", "", "expense"),
-    ("Travel", "", "expense"),
-    ("Gifts & donations", "", "expense"),
-    ("Personal care", "", "expense"),
-    ("Education", "", "expense"),
-    ("Fees & interest", "", "expense"),
-    ("Taxes", "", "expense"),
-    ("Savings & investing", "", "transfer"),
-    ("Transfer", "", "transfer"),
+    ("Health", "Vision", "expense"),
+    ("Health", "Fitness", "expense"),
+    ("Insurance", "Life & disability", "expense"),
+    ("Insurance", "Umbrella & other", "expense"),
+    ("Clothing & personal care", "Clothing & shoes", "expense"),
+    ("Clothing & personal care", "Haircuts & personal care", "expense"),
+    ("Entertainment", "Streaming & subscriptions", "expense"),
+    ("Entertainment", "Hobbies", "expense"),
+    ("Entertainment", "Events & outings", "expense"),
+    ("Entertainment", "Books & media", "expense"),
+    ("Entertainment", "Pets", "expense"),
+    ("Travel", "Flights & transport", "expense"),
+    ("Travel", "Lodging", "expense"),
+    ("Travel", "Vacation spending", "expense"),
+    ("Education", "Tuition", "expense"),
+    ("Education", "Books & supplies", "expense"),
+    ("Education", "Student loans", "expense"),
+    ("Giving", "Charity", "expense"),
+    ("Giving", "Gifts", "expense"),
+    ("Shopping", "General & online", "expense"),
+    ("Shopping", "Electronics", "expense"),
+    ("Children", "Childcare", "expense"),
+    ("Children", "Activities", "expense"),
+    ("Financial", "Bank fees", "expense"),
+    ("Financial", "Interest charges", "expense"),
+    ("Financial", "Taxes", "expense"),
+    ("Financial", "Professional services", "expense"),
+    ("Cash & ATM", "", "expense"),
     ("Uncategorized", "", "expense"),
+    ("Savings & investing", "Retirement", "transfer"),
+    ("Savings & investing", "Brokerage", "transfer"),
+    ("Savings & investing", "Emergency fund", "transfer"),
+    ("Transfer", "", "transfer"),
 ]
+
+# National benchmark per budget category: average monthly spending per U.S. household and its share of total
+# spending, from the BLS Consumer Expenditure Survey for 2025 (released 2026; $81,905 a year on average).
+# https://www.bls.gov/news.release/cesan.htm  Blank where the survey has no matching group.
+BENCHMARK_SOURCE = "BLS Consumer Expenditure Survey 2025"
+BENCHMARKS: dict[str, tuple[int, float]] = {
+    "Housing": (1469, 0.215),  # shelter $17,626
+    "Utilities": (411, 0.060),  # utilities, fuels and public services $4,931
+    "Household": (436, 0.064),  # operations, supplies, furnishings $5,233
+    "Food": (939, 0.138),  # food $10,633 + alcohol $630
+    "Transportation": (1124, 0.165),  # $13,492
+    "Health": (539, 0.079),  # healthcare $6,470
+    "Insurance": (848, 0.124),  # personal insurance and pensions $10,175, mostly payroll deductions
+    "Clothing & personal care": (250, 0.037),  # apparel $2,010 + personal care $986
+    "Entertainment": (350, 0.051),  # entertainment $4,084 + reading $114
+    "Education": (132, 0.019),  # $1,583
+    "Giving": (186, 0.027),  # cash contributions $2,237
+}
 
 
 def col_letter(index: int) -> str:
@@ -122,11 +183,30 @@ def col_letter(index: int) -> str:
 def budget_formulas(row: int) -> dict[str, str]:
     """Formulas for one Budget row. Spending is negative in Transactions, so it's flipped to show as positive."""
     t = TABS[TRANSACTIONS]
-    amount = f"{TRANSACTIONS}!${col_letter(t.index('amount'))}:${col_letter(t.index('amount'))}"
-    category = f"{TRANSACTIONS}!${col_letter(t.index('category'))}:${col_letter(t.index('category'))}"
-    month = f"{TRANSACTIONS}!${col_letter(t.index('month'))}:${col_letter(t.index('month'))}"
+    b = TABS[BUDGET]
+
+    def tcol(name: str) -> str:
+        letter = col_letter(t.index(name))
+        return f"{TRANSACTIONS}!${letter}:${letter}"
+
+    def bcell(name: str) -> str:
+        return f"${col_letter(b.index(name))}{row}"
+
+    amount, category, month, date = tcol("amount"), tcol("category"), tcol("month"), tcol("date")
+    first_of_month = "(EOMONTH(TODAY(),-1)+1)"
+    avg_letter = col_letter(b.index("avg_12_months"))
+    avg_col = f"${avg_letter}$2:${avg_letter}"
     return {
         "this_month": f'=-SUMIFS({amount},{category},$A{row},{month},TEXT(TODAY(),"yyyy-mm"))',
         "last_month": f'=-SUMIFS({amount},{category},$A{row},{month},TEXT(EDATE(TODAY(),-1),"yyyy-mm"))',
-        "remaining_this_month": f'=IF($B{row}="","",$B{row}-$C{row})',
+        # The last 12 full months, divided by the months that have any data, so a partial backfill still averages.
+        "avg_12_months": (
+            f'=IFERROR(-SUMIFS({amount},{category},$A{row},{date},">="&EDATE({first_of_month},-12),'
+            f'{date},"<"&{first_of_month})/MAX(1,MIN(12,DATEDIF(MIN({date}),{first_of_month},"M"))),0)'
+        ),
+        "suggested_target": f'=IF({bcell("avg_12_months")}<=0,"",CEILING({bcell("avg_12_months")},10))',
+        "remaining_this_month": (
+            f'=IF({bcell("monthly_target")}="","",{bcell("monthly_target")}-{bcell("this_month")})'
+        ),
+        "your_share": f'=IFERROR({bcell("avg_12_months")}/SUM({avg_col}),"")',
     }
