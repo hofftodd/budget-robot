@@ -1,8 +1,11 @@
 # Budget Robot
 
 Drop bank statements into a Google Drive folder; they become categorized rows in a Google Sheet that everyone in
-your household can use. A small worker in Docker on any always-on Linux box does the reading. Later phases add your local models
-(through ai-swap) for PDFs, unfamiliar layouts and categorizing, and learn from your corrections.
+your household can use. A small worker in Docker on any always-on machine on your network does the reading. Later
+phases add a local LLM server for PDFs, unfamiliar layouts and categorizing, and learn from your corrections, so
+your financial data never goes to a cloud AI service.
+
+How it's built and why: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## What Phase 1 does
 
@@ -62,7 +65,7 @@ the file back to `New/`.
 ### 2. The worker
 
 ```bash
-git clone https://github.com/hofftodd/budget-robot && cd budget-robot
+git clone <this repository> budget-robot && cd budget-robot
 cp .env.example .env                       # adjust TZ if needed
 mkdir -p data/secrets data/state && chmod 700 data/secrets
 cp ~/Downloads/client_secret_*.json data/secrets/client_secret.json
@@ -130,9 +133,12 @@ src/budget_robot/
   google_auth.py  OAuth sign-in and token storage
 ```
 
-## Next phases
+## Roadmap
 
-2. ai-swap: the model categorizes what rules don't cover, proposes profiles for new layouts, and corrections become
-   rules.
-3. PDFs: utility bills and pay stubs, OCR for scans, balance checks.
-4. Investments, dashboard charts and monthly summary Docs.
+1. **Statements to Sheet** (done): the importers, rules, transfers, budget tab and privacy scan described above.
+2. **Local LLM**: your LLM server categorizes what rules don't cover, proposes profiles for new spreadsheet layouts,
+   and your corrections become rules.
+3. **PDFs**: utility bills and pay stubs, OCR for scans, balance checks.
+4. **Investments and reporting**: holdings, net worth, dashboard charts and monthly summary Docs.
+
+Possible later: connecting accounts through an aggregator such as Plaid. See [ARCHITECTURE.md](ARCHITECTURE.md).

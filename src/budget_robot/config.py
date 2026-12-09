@@ -19,9 +19,9 @@ class Settings(BaseSettings):
     auth_port: int = 8765
     log_level: str = "INFO"
 
-    # Phase 2 (the model). Read now so one .env serves every phase.
-    ai_swap_url: str = "http://localhost:8080/v1"
-    ai_swap_api_key: str = ""
+    # Phase 2: your LLM server, any OpenAI-compatible endpoint. Read now so one .env serves every phase.
+    llm_url: str = "http://localhost:8080/v1"
+    llm_api_key: str = ""
 
     @property
     def secrets_dir(self) -> Path:
