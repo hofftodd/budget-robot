@@ -62,12 +62,15 @@ the file back to `New/`.
 3. Open **Google Auth Platform** (search for it at the top, or go to
    <https://console.cloud.google.com/auth/overview>) and click **Get started**:
    - **App information**: app name "Budget Robot", and your own email as the user support email.
-   - **Audience**: choose **Personal** if it's offered. Only your account signs in to the app (everyone else just
-     shares the Sheet and folder), so this fits, needs no verification and the sign-in doesn't expire. The choice
-     can't be changed later.
-     If Personal isn't offered, choose **External**, then on the **Audience** page add yourself under **Test users**
-     and click **Publish app** so the status is "In production"; in "Testing" Google expires the sign-in every
-     7 days. It stays unverified, which is fine for your own use; you'll click past one warning when signing in.
+   - **Audience**: pick the first of these that you can select. Only your account signs in to the app; everyone
+     else just shares the Sheet and folder.
+     - **Personal** (newer projects): only you can sign in, no verification, and the sign-in doesn't expire. The
+       choice can't be changed later.
+     - **Internal** (only clickable for a Google Workspace account): the same benefits. The Drive you use must
+       belong to that Workspace account; household members don't need to be in it.
+     - **External**: then on the **Audience** page add yourself under **Test users** and click **Publish app** so
+       the status is "In production"; in "Testing" Google expires the sign-in every 7 days. It stays unverified,
+       which is fine for your own use: at sign-in, click **Advanced** and continue past the warning.
    - **Contact information**: your email. Agree to the policy and click **Create**.
 4. **Clients → Create client**, application type **Desktop app**, any name. Google shows the client id and secret
    **only once**: download the JSON there, or copy both values into `.env` as `BUDGET_ROBOT_GOOGLE_CLIENT_ID` and
