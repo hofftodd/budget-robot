@@ -55,7 +55,13 @@ def _drop_default_tab(sheets_api, sheet_id: str) -> None:  # type: ignore[no-unt
 def cmd_auth(settings: Settings) -> int:
     from budget_robot.google_auth import sign_in
 
-    sign_in(settings.client_secret_file, settings.token_file, settings.auth_port)
+    sign_in(
+        settings.client_secret_file,
+        settings.token_file,
+        settings.auth_port,
+        settings.google_client_id,
+        settings.google_client_secret,
+    )
     print(f"Signed in. Token saved to {settings.token_file}.")
     return 0
 

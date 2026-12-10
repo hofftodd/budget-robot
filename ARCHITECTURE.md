@@ -212,8 +212,9 @@ too, with their category, so the tab can be filtered to true subscriptions.
 - **Sign-in** happens once with `auth`, which listens on a local port inside the container; an SSH tunnel from your
   computer carries the browser redirect to it. The refresh token is saved with owner-only permissions in the data
   volume.
-- **The app must be "In production"** in the Google Auth Platform. In "Testing", Google expires refresh tokens after
-  7 days. It can stay unverified for personal use.
+- **Audience "Personal"** in the Google Auth Platform where offered: only the owner signs in, no verification, no
+  token expiry. Otherwise "External" and published "In production"; in "Testing", Google expires refresh tokens
+  after 7 days. It can stay unverified for personal use.
 - **Sharing**: other household members get Editor access to the folder and the Sheet. They need no setup, and their
   edits count the same as yours.
 

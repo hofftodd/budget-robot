@@ -55,13 +55,25 @@ the file back to `New/`.
 
 ### 1. Google setup (once, about 10 minutes)
 
-1. At <https://console.cloud.google.com/>, create a project, for example "Budget Robot".
-2. **APIs & Services → Library**: enable the Google Drive API, Google Sheets API and Google Docs API.
-3. **Google Auth Platform → Branding**: app name "Budget Robot", your email as support and developer contact.
-   **Audience**: External. Then **Publish app** so it's "In production". It stays unverified, which is fine for
-   your own use; you'll click through one warning when signing in. (In "Testing", Google expires the sign-in
-   every 7 days.)
-4. **Clients → Create client → Desktop app**. Download the JSON file.
+1. Open <https://console.cloud.google.com/>, sign in with the Google account that owns the Drive you'll use, and
+   create a project (project picker at the top → **New project**), for example "Budget Robot".
+2. **APIs & Services → Library**: search for and **Enable** each of Google Drive API, Google Sheets API and Google
+   Docs API.
+3. Open **Google Auth Platform** (search for it at the top, or go to
+   <https://console.cloud.google.com/auth/overview>) and click **Get started**:
+   - **App information**: app name "Budget Robot", and your own email as the user support email.
+   - **Audience**: choose **Personal** if it's offered. Only your account signs in to the app (everyone else just
+     shares the Sheet and folder), so this fits, needs no verification and the sign-in doesn't expire. The choice
+     can't be changed later.
+     If Personal isn't offered, choose **External**, then on the **Audience** page add yourself under **Test users**
+     and click **Publish app** so the status is "In production"; in "Testing" Google expires the sign-in every
+     7 days. It stays unverified, which is fine for your own use; you'll click past one warning when signing in.
+   - **Contact information**: your email. Agree to the policy and click **Create**.
+4. **Clients → Create client**, application type **Desktop app**, any name. Google shows the client id and secret
+   **only once**: download the JSON there, or copy both values into `.env` as `BUDGET_ROBOT_GOOGLE_CLIENT_ID` and
+   `BUDGET_ROBOT_GOOGLE_CLIENT_SECRET`.
+
+You don't need to add scopes under Data Access: the worker asks for Drive, Sheets and Docs access when you sign in.
 
 ### 2. The worker
 
@@ -69,7 +81,7 @@ the file back to `New/`.
 git clone <this repository> budget-robot && cd budget-robot
 cp .env.example .env                       # adjust TZ if needed
 mkdir -p data/secrets data/state && chmod 700 data/secrets
-cp ~/Downloads/client_secret_*.json data/secrets/client_secret.json
+cp ~/Downloads/client_secret_*.json data/secrets/client_secret.json   # or put the id and secret in .env
 sudo chown -R 1000:1000 data               # the container runs as uid 1000
 docker compose build
 ```

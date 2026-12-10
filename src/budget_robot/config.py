@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     sheet_id: str = ""  # optional: `init` creates the Sheet and remembers its id in state/ids.json
     poll_minutes: float = 5.0
     auth_port: int = 8765
+    # The OAuth client, if you'd rather not save its JSON file: copy these from the client's page in Google Cloud.
+    google_client_id: str = ""
+    google_client_secret: str = ""
     log_level: str = "INFO"
 
     # Phase 2: your LLM server, any OpenAI-compatible endpoint. Read now so one .env serves every phase.

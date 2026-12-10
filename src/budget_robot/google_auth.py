@@ -32,12 +32,33 @@ def _write_private(path: Path, text: str) -> None:
         f.write(text)
 
 
-def sign_in(client_secret_file: Path, token_file: Path, port: int) -> None:
+def client_config(client_id: str, client_secret: str) -> dict[str, Any]:
+    """The same structure as the JSON file Google offers for a desktop client."""
+    return {
+        "installed": {
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+            "token_uri": "https://oauth2.googleapis.com/token",
+            "redirect_uris": ["http://localhost"],
+        }
+    }
+
+
+def sign_in(
+    client_secret_file: Path, token_file: Path, port: int, client_id: str = "", client_secret: str = ""
+) -> None:
     from google_auth_oauthlib.flow import InstalledAppFlow
 
-    if not client_secret_file.exists():
-        raise NotSignedIn(f"Put your OAuth client file at {client_secret_file} first (see README, Google setup).")
-    flow = InstalledAppFlow.from_client_secrets_file(str(client_secret_file), SCOPES)
+    if client_secret_file.exists():
+        flow = InstalledAppFlow.from_client_secrets_file(str(client_secret_file), SCOPES)
+    elif client_id and client_secret:
+        flow = InstalledAppFlow.from_client_config(client_config(client_id, client_secret), SCOPES)
+    else:
+        raise NotSignedIn(
+            f"No OAuth client: save its JSON file as {client_secret_file}, or set BUDGET_ROBOT_GOOGLE_CLIENT_ID and "
+            "BUDGET_ROBOT_GOOGLE_CLIENT_SECRET in .env (see README, Google setup)."
+        )
     creds = flow.run_local_server(
         host="localhost",
         bind_addr="0.0.0.0",
