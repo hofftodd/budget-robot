@@ -160,3 +160,16 @@ def test_fill_targets(env):
     )
     assert sorted(book.fill_targets()) == [("Food", 870), ("Travel", 300)]
     assert book.fill_targets(overwrite=True) == [("Housing", 2000), ("Food", 870), ("Travel", 300)]
+
+
+def test_subscriptions_refresh_after_import(env):
+    drive, folders, store, _, pipeline = env
+    lines = ["Date,Description,Amount"]
+    for month in range(1, 7):
+        lines.append(f"2026-{month:02d}-05,STREAMFLIX.COM,-15.49")
+        for day in (3, 11 + month, 24):
+            lines.append(f"2026-{month:02d}-{day:02d},GROCERY MART,-{50 + month + day}.00")
+    drive.put(folders.new, "card.csv", "\n".join(lines).encode())
+    pipeline.run_once()
+    subs = rows(store, schema.SUBSCRIPTIONS)
+    assert [(s["payee"], s["cadence"]) for s in subs] == [("Streamflix.Com", "monthly")]

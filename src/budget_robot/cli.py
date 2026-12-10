@@ -131,11 +131,18 @@ def cmd_set_targets(settings: Settings) -> int:
     return 0
 
 
+def cmd_subscriptions(settings: Settings) -> int:
+    pipeline, _, _ = _connect(settings)
+    print(f"Found {pipeline.refresh_subscriptions()} recurring charge(s); see the Subscriptions tab.")
+    return 0
+
+
 COMMANDS = {
     "auth": (cmd_auth, "sign in to Google once"),
     "init": (cmd_init, "create the Drive folders and the Sheet"),
     "run-once": (cmd_run_once, "import what's in New/ now"),
     "serve": (cmd_serve, "keep watching New/"),
+    "subscriptions": (cmd_subscriptions, "rebuild the Subscriptions tab now"),
     "set-targets": (cmd_set_targets, "fill blank Budget targets from 12-month averages (--overwrite: all)"),
     "healthcheck": (cmd_healthcheck, "exit 0 if a poll succeeded recently"),
 }

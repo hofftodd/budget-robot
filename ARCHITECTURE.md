@@ -14,6 +14,7 @@ How Budget Robot is built and why. For setup and day-to-day use, see the [README
 - [Categorizing](#categorizing)
 - [Transfers](#transfers)
 - [Budget and targets](#budget-and-targets)
+- [Subscriptions](#subscriptions)
 - [Google access](#google-access)
 - [Deployment](#deployment)
 - [Privacy and security](#privacy-and-security)
@@ -55,12 +56,13 @@ LLM server. Nothing listens for incoming connections.
 
 | Module | Responsibility |
 |---|---|
-| `cli.py` | Commands: `auth`, `init`, `run-once`, `serve`, `set-targets`, `healthcheck` |
+| `cli.py` | Commands: `auth`, `init`, `run-once`, `serve`, `subscriptions`, `set-targets`, `healthcheck` |
 | `pipeline.py` | One pass over `New/`: read, dedupe, categorize, pair transfers, write, file away |
 | `parsers/ofx.py` | OFX, QFX and QBO (bank and card statements) |
 | `parsers/tabular.py` | CSV, XLSX and XLS, with per-layout profiles |
 | `categorize.py` | Payee clean-up and rule matching |
 | `transfers.py` | Pairing transfers between your own accounts |
+| `recurring.py` | Finding subscriptions and other recurring charges |
 | `sheet.py` | `SheetStore` (Google and in-memory) and `Book`, the worker's view of the Sheet |
 | `drive.py` | `Drive` (Google and in-memory): folders, listing, download, move |
 | `schema.py` | Tab names, columns, default categories, national benchmarks, Budget formulas |
@@ -126,6 +128,7 @@ The Sheet is the store as well as the display. The worker keeps no database of i
 | Tab | Contents |
 |---|---|
 | Transactions | `id`, `date`, `month`, `account`, `payee`, `amount` (negative = money out), `category`, `subcategory`, `status`, `confidence`, `transfer_id`, `notes`, `payee_raw`, `memo`, `source_file`, `imported_at`, `ai_category`, `rule_id` |
+| Subscriptions | Recurring charges, with your keep/cancel decision and notes |
 | Budget | One row per spending category: target, this month, last month, 12-month average, suggested target, remaining, your share, national benchmark |
 | Categories | Category, subcategory, kind (expense, income, transfer) |
 | Rules | Pattern, match type, category, subcategory, amount limits, account |
@@ -182,6 +185,24 @@ Each Budget row is formulas over Transactions:
 - `national_avg_monthly`, `national_share`: the survey's 2025 average per household.
 
 `set-targets` copies suggestions into blank targets once history is in.
+
+## Subscriptions
+
+`recurring.py` finds charges that repeat on a schedule, so services you've stopped using are easy to spot. After
+any import that adds rows, the Subscriptions tab is rebuilt from every transaction in the Sheet:
+
+1. Money-out transactions (not transfers) are grouped by cleaned payee, then split into groups of similar amounts
+   (within 25%), so one payee can carry two subscriptions and a price rise stays in the same group.
+2. A group is recurring when at least 75% of the gaps between charges fit one cadence: weekly, every 2 weeks,
+   monthly, every 2 months, quarterly, every 6 months or yearly. Short cadences need 3 or more charges, longer ones 2.
+3. Each row gets the typical (median) and latest amount, yearly cost, next expected charge, and flags: *new* (first
+   charge within 90 days), *price increase* (latest at least 5% above the one before), *missed* (overdue past a grace
+   period, so possibly cancelled) and *free trial converted* (a charge of $1 or less shortly before the first).
+4. "Now" is the date of the newest transaction, not today, so a backfill of old statements isn't flagged as missed.
+
+Your `decision` and `notes` are matched back by payee, cadence and amount when the tab is rebuilt. A row you decided
+on that no longer appears stays, marked "no longer seen". Recurring bills such as utilities and insurance show up
+too, with their category, so the tab can be filtered to true subscriptions.
 
 ## Google access
 

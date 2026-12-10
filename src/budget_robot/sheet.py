@@ -18,6 +18,7 @@ from budget_robot import schema
 from budget_robot.categorize import Rule, to_decimal
 from budget_robot.models import Account, Transaction
 from budget_robot.parsers.tabular import Profile
+from budget_robot.recurring import Recurring
 
 
 class Formula(str):
@@ -46,6 +47,9 @@ class SheetStore(Protocol):
         ...
 
     def update(self, tab: str, updates: list[tuple[int, Row]]) -> None: ...
+    def clear_rows(self, tab: str) -> None:
+        """Remove every row below the header."""
+        ...
 
 
 def cell_value(value: Any) -> Any:
@@ -99,6 +103,9 @@ class MemorySheetStore:
         for r in rows:
             self.tabs[tab].append([cell_value(r.get(h)) for h in headers])
         return first
+
+    def clear_rows(self, tab: str) -> None:
+        del self.tabs[tab][1:]
 
     def update(self, tab: str, updates: list[tuple[int, Row]]) -> None:
         headers = self.headers(tab)
@@ -164,9 +171,12 @@ class GoogleSheetStore:
             "suggested_target",
             "remaining_this_month",
             "national_avg_monthly",
+            "typical_amount",
+            "latest_amount",
+            "yearly_cost",
         }
         for j, col in enumerate(headers):
-            if col in ("date", "balance_date"):
+            if col in ("date", "balance_date", "first_charge", "last_charge", "next_expected"):
                 fmt = {"type": "DATE", "pattern": "yyyy-mm-dd"}
             elif col.endswith("_share"):
                 fmt = {"type": "PERCENT", "pattern": "0.0%"}
@@ -240,6 +250,9 @@ class GoogleSheetStore:
         )
         match = re.search(r"![A-Z]+(\d+)", reply.get("updates", {}).get("updatedRange", ""))
         return int(match.group(1)) if match else 0
+
+    def clear_rows(self, tab: str) -> None:
+        self.api.values().clear(spreadsheetId=self.id, range=f"'{tab}'!A2:ZZ", body={}).execute()
 
     def update(self, tab: str, updates: list[tuple[int, Row]]) -> None:
         if not updates:
@@ -495,6 +508,54 @@ class Book:
                 schema.ACCOUNTS, [(rec.row, {"balance": balance, "balance_date": balance_date, "updated_at": now})]
             )
             rec.values.update({"balance": str(balance), "balance_date": balance_date.isoformat()})
+
+    def write_subscriptions(self, found: list[Recurring]) -> None:
+        """Rebuild the Subscriptions tab, keeping your decision and notes for rows that are still there."""
+        kept = {
+            r.get("key"): (r.get("decision"), r.get("notes"))
+            for r in self.store.read(schema.SUBSCRIPTIONS)
+            if r.get("key")
+        }
+        rows: list[Row] = []
+        for s in found:
+            decision, notes = kept.pop(s.key, ("", ""))
+            rows.append(
+                {
+                    "payee": s.payee,
+                    "cadence": s.cadence,
+                    "typical_amount": s.typical_amount,
+                    "latest_amount": s.latest_amount,
+                    "yearly_cost": s.yearly_cost,
+                    "status": s.status,
+                    "flags": ", ".join(s.flags),
+                    "decision": decision,
+                    "notes": notes,
+                    "category": s.category,
+                    "charges": s.charges,
+                    "first_charge": s.first_charge,
+                    "last_charge": s.last_charge,
+                    "next_expected": s.next_expected,
+                    "key": s.key,
+                }
+            )
+        # A row you decided on that no longer shows up (for example, it stopped) stays, marked as gone.
+        for key, (decision, notes) in kept.items():
+            if decision or notes:
+                payee, cadence, amount = ([*key.split("|"), "", "", ""])[:3]
+                rows.append(
+                    {
+                        "payee": payee.title(),
+                        "cadence": cadence,
+                        "typical_amount": amount,
+                        "status": "no longer seen",
+                        "decision": decision,
+                        "notes": notes,
+                        "key": key,
+                    }
+                )
+        self.store.clear_rows(schema.SUBSCRIPTIONS)
+        if rows:
+            self.store.append(schema.SUBSCRIPTIONS, rows)
 
     def log_import(
         self,

@@ -12,6 +12,7 @@ from budget_robot.categorize import STATUS_REVIEWED, Rule, categorize, clean_pay
 from budget_robot.drive import Drive, DriveFile, Folders
 from budget_robot.models import Statement, Transaction, assign_ids
 from budget_robot.parsers import ParseError, ofx, tabular
+from budget_robot.recurring import find_recurring
 from budget_robot.sheet import Book, Record, parse_sheet_date
 from budget_robot.transfers import Candidate, pair_transfers
 
@@ -99,7 +100,16 @@ class Pipeline:
             if fr is not None:
                 result.files.append(fr)
                 log.info("%s: %s %s", f.name, fr.status, fr.message)
+        if any(fr.rows_added for fr in result.files):
+            self.refresh_subscriptions()
         return result
+
+    def refresh_subscriptions(self) -> int:
+        """Rebuild the Subscriptions tab from every transaction in the Sheet. Returns how many were found."""
+        txns = [t for t in (_existing_transaction(r) for r in self.book.transactions()) if t is not None]
+        found = find_recurring(txns)
+        self.book.write_subscriptions(found)
+        return len(found)
 
     # ------------------------------------------------------------------------------------------------
 

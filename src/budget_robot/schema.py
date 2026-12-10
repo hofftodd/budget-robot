@@ -13,6 +13,7 @@ ACCOUNTS = "Accounts"
 BUDGET = "Budget"
 IMPORTS = "Imports"
 PROFILES = "Profiles"
+SUBSCRIPTIONS = "Subscriptions"
 
 TABS: dict[str, list[str]] = {
     TRANSACTIONS: [
@@ -72,11 +73,28 @@ TABS: dict[str, list[str]] = {
         "file_id",
         "md5",
     ],
+    SUBSCRIPTIONS: [
+        "payee",
+        "cadence",
+        "typical_amount",
+        "latest_amount",
+        "yearly_cost",
+        "status",
+        "flags",
+        "decision",
+        "notes",
+        "category",
+        "charges",
+        "first_charge",
+        "last_charge",
+        "next_expected",
+        "key",
+    ],
     PROFILES: ["fingerprint", "name", "account", "institution", "negate", "date_format", "columns", "created_by"],
 }
 
 # Order of tabs in a new Sheet.
-TAB_ORDER = [TRANSACTIONS, BUDGET, CATEGORIES, RULES, ACCOUNTS, IMPORTS, PROFILES]
+TAB_ORDER = [TRANSACTIONS, BUDGET, SUBSCRIPTIONS, CATEGORIES, RULES, ACCOUNTS, IMPORTS, PROFILES]
 
 # Default categories: (category, subcategory, kind). kind is expense, income or transfer; the Budget tab gets one
 # row per expense category. The groups follow the U.S. Bureau of Labor Statistics Consumer Expenditure Survey, so

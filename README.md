@@ -31,6 +31,7 @@ Full account numbers are never stored: only the last 4 digits.
 |---|---|
 | Transactions | One row per transaction. Edit `category`, `subcategory` and `notes` freely. Set `status` to `reviewed` once you've checked a row. |
 | Budget | One row per spending category: your `monthly_target`, this month and last month, your 12-month average and a `suggested_target` from it, what's left this month, your share of total spending, and the national average for comparison. |
+| Subscriptions | Every charge that repeats on a schedule (weekly to yearly), rebuilt after each import: typical and latest amount, yearly cost, next expected charge, and flags for *new*, *price increase*, *missed* and *free trial converted*. Fill in `decision` (keep, cancel, review) and `notes`; they're kept when the tab is rebuilt. |
 | Categories | Your categories. Add, rename or remove rows. |
 | Rules | `pattern` + `match_type` (`exact`, `starts with`, `contains`, `regex`) → `category`. Optional `min_amount`/`max_amount` (the amount's size) and `account`. The most specific rule wins. |
 | Accounts | Rename an account in the `account` column; later imports use your name. Don't change `key`. |
@@ -96,6 +97,7 @@ can drop files into `New/` and edit categories too.
 
 - Drop statements into `New/`. Within 5 minutes they're in the Sheet.
 - `docker compose run --rm worker run-once` imports right away.
+- Review the **Subscriptions** tab now and then for services you no longer use (`subscriptions` rebuilds it on demand).
 - `docker ps` shows the container as unhealthy if no poll has succeeded for 30 minutes (for example, an expired
   sign-in: run `auth` again).
 
