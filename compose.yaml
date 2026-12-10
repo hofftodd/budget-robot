@@ -1,5 +1,5 @@
 # On the Docker host:
-#   cp .env.example .env            # then edit it
+#   cp .env.example .env            # then edit it (optional: every setting has a default)
 #   docker compose build
 #   docker compose run --rm -p 127.0.0.1:8765:8765 worker auth   # once; see README "Google setup"
 #   docker compose run --rm worker init                          # once: creates the folders and the Sheet
@@ -9,7 +9,9 @@ services:
     build: .
     image: budget-robot:latest
     restart: unless-stopped
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false   # every setting has a default; copy .env.example to .env to change them
     volumes:
       - ./data:/data
     logging:
