@@ -1,0 +1,232 @@
+import datetime as dt
+import json
+
+import pytest
+
+from budget_robot import schema
+from budget_robot.llm import LLMError, parse_json
+from budget_robot.research import Assistant, Hit, search_query
+from budget_robot.sheet import Book, MemorySheetStore
+
+NOW = dt.datetime(2026, 12, 10, 9, 0)
+
+
+class FakeLLM:
+    """Answers from a table keyed by merchant name; records every prompt it sees."""
+
+    def __init__(self, quick: dict[str, tuple[str, str, float]], researched: dict[str, tuple[str, str, float, str]]):
+        self.quick = quick
+        self.researched = researched
+        self.prompts: list[str] = []
+        self.fail = False
+
+    def json(self, system, user, schema):
+        self.prompts.append(user)
+        if self.fail:
+            raise LLMError("LLM server unreachable")
+        if "Web search results" in user:
+            payee = user.split("Statement text: ", 1)[1].split(" (", 1)[0]
+            c, s, conf, reason = self.researched.get(payee, ("Nonsense", "", 0.1, "unclear"))
+            return {"category": c, "subcategory": s, "confidence": conf, "reason": reason}
+        merchants = user.split("Merchants:\n", 1)[1].split("\n\n", 1)[0].splitlines()
+        answers = []
+        for line in merchants:
+            n, rest = line.split(". ", 1)
+            payee = rest.rsplit(" (", 1)[0]
+            c, s, conf = self.quick.get(payee, ("Uncategorized", "", 0.2))
+            answers.append({"n": n, "category": c, "subcategory": s, "confidence": conf})
+        return {"answers": answers}
+
+
+class FakeSearch:
+    def __init__(self):
+        self.queries: list[str] = []
+
+    def search(self, query):
+        self.queries.append(query)
+        return [Hit("Example Pet Barn - pet supplies", "https://pets.example.com", "Pet food and supplies store")]
+
+
+def make_book(payees):
+    store = MemorySheetStore()
+    book = Book(store)
+    book.ensure_template()
+    store.append(
+        schema.TRANSACTIONS,
+        [
+            {
+                "id": f"t{i}",
+                "date": "2026-11-0" + str(i % 9 + 1),
+                "payee": p,
+                "payee_raw": p.upper() + " #4417 11/03",
+                "amount": amount,
+                "status": "needs review",
+                "notes": "",
+            }
+            for i, (p, amount) in enumerate(payees)
+        ],
+    )
+    return store, book
+
+
+def rows(store, tab):
+    return [r.values for r in store.read(tab)]
+
+
+def test_search_query_keeps_only_the_merchant_name():
+    assert search_query("Example Pet Barn 4417") == "Example Pet Barn"
+    assert search_query("Zelle To Somebody") is None
+    assert search_query("Online Transfer To Savings") is None
+    assert search_query("Check 1042") is None
+    assert search_query("AB 12345") is None
+
+
+def test_confident_llm_answers_are_applied_and_unsure_ones_researched():
+    store, book = make_book([("Kroger", -50), ("Kroger", -20), ("Example Pet Barn", -42), ("Venmo Somebody", -10)])
+    llm = FakeLLM(
+        quick={"Kroger": ("food", "groceries", 0.95), "Example Pet Barn": ("Shopping", "", 0.4)},
+        researched={"Example Pet Barn": ("Entertainment", "Pets", 0.85, "Pet supply store (pets.example.com)")},
+    )
+    search = FakeSearch()
+    a = Assistant(book, llm, search, min_confidence=0.75, now=lambda: NOW)
+
+    result = a.run()
+
+    txns = {(t["id"]): t for t in rows(store, schema.TRANSACTIONS)}
+    assert txns["t0"]["category"] == "Food" and txns["t0"]["subcategory"] == "Groceries"
+    assert txns["t0"]["status"] == "auto" and txns["t0"]["confidence"] == "llm 0.95"
+    assert txns["t1"]["category"] == "Food"
+    assert txns["t2"]["status"] == "needs review" and txns["t2"]["category"] == ""
+    assert result.applied_by_llm == 2 and result.researched == 1 and result.queued == 2
+
+    # Only merchant names reach the LLM and the search: no amounts, dates or raw statement text.
+    sent = "\n".join(llm.prompts + search.queries)
+    assert "42" not in sent and "2026" not in sent and "4417" not in sent
+    assert search.queries == ["Example Pet Barn"]  # the person-to-person payment was never searched
+
+    research = {r["payee"]: r for r in rows(store, schema.RESEARCH)}
+    pet = research["Example Pet Barn"]
+    assert (pet["suggested_category"], pet["suggested_subcategory"]) == ("Entertainment", "Pets")
+    assert pet["reason"] == "Pet supply store (pets.example.com)"
+    assert pet["sources"] == "https://pets.example.com"
+    assert pet["status"] == "waiting for you"
+    assert "Not searched" in research["Venmo Somebody"]["reason"]
+
+    # Cached: nothing is asked or searched again.
+    llm.prompts.clear()
+    assert a.run().queued == 0
+    assert llm.prompts == [] and len(search.queries) == 1
+
+
+def test_accepting_a_suggestion_saves_a_rule_and_fills_in_the_rows():
+    store, book = make_book([("Example Pet Barn", -42), ("Example Pet Barn", -18)])
+    llm = FakeLLM(quick={}, researched={"Example Pet Barn": ("Entertainment", "Pets", 0.85, "Pet store")})
+    a = Assistant(book, llm, FakeSearch(), now=lambda: NOW)
+    a.run()
+    (r,) = store.read(schema.RESEARCH)
+    store.update(schema.RESEARCH, [(r.row, {"decision": "accept"})])
+
+    result = a.run()
+
+    assert result.accepted == 1 and result.filled == 2
+    assert rows(store, schema.RESEARCH)[0]["status"] == "applied"
+    (rule,) = book.rules()
+    assert (rule.pattern, rule.match_type, rule.category, rule.created_by) == (
+        "Example Pet Barn",
+        "exact",
+        "Entertainment",
+        "research",
+    )
+    for t in rows(store, schema.TRANSACTIONS):
+        assert (t["category"], t["status"], t["confidence"]) == ("Entertainment", "auto", "research")
+    assert a.run().accepted == 0  # applied once
+
+
+def test_rejecting_and_bad_categories():
+    store, book = make_book([("Mystery Co", -5), ("Other Co", -6)])
+    a = Assistant(book, FakeLLM({}, {}), None, now=lambda: NOW)
+    a.run()
+    mystery, other = store.read(schema.RESEARCH)
+    assert mystery.get("reason") == "Your LLM wasn't sure."
+    store.update(
+        schema.RESEARCH,
+        [(mystery.row, {"decision": "reject"}), (other.row, {"decision": "accept", "suggested_category": "Nope"})],
+    )
+    a.run()
+    mystery, other = rows(store, schema.RESEARCH)
+    assert mystery["status"] == "rejected"
+    assert other["status"] == "pick a category from the Categories tab"
+    assert book.rules() == []
+
+
+def test_llm_outage_leaves_rows_for_the_next_poll():
+    store, book = make_book([("Kroger", -50)])
+    llm = FakeLLM({"Kroger": ("Food", "Groceries", 0.9)}, {})
+    llm.fail = True
+    a = Assistant(book, llm, None)
+    result = a.run()
+    assert result.errors and rows(store, schema.RESEARCH) == []
+    llm.fail = False
+    assert a.run().applied_by_llm == 1
+
+
+def test_transfers_and_categorized_rows_are_skipped():
+    store, book = make_book([("Kroger", -50)])
+    store.update(schema.TRANSACTIONS, [(2, {"transfer_id": "x1"})])
+    llm = FakeLLM({}, {})
+    Assistant(book, llm, None).run()
+    assert llm.prompts == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['<think>{"no": 1}</think>Sure: {"a": {"b": 2}}', '```json\n{"a": {"b": 2}}\n```'],
+)
+def test_parse_json(text):
+    assert parse_json(text) == {"a": {"b": 2}}
+
+
+def test_llm_client_falls_back_without_structured_output(monkeypatch):
+    import urllib.error
+
+    from budget_robot import llm as llm_mod
+
+    calls = []
+
+    class Resp:
+        def __init__(self, body):
+            self.body = body
+
+        def read(self):
+            return self.body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout):
+        body = json.loads(req.data)
+        calls.append(body)
+        if "response_format" in body:
+            raise urllib.error.HTTPError(req.full_url, 400, "bad", {}, None)
+        return Resp(json.dumps({"choices": [{"message": {"content": 'ok {"x": 1}'}}]}).encode())
+
+    monkeypatch.setattr(llm_mod.urllib.request, "urlopen", fake_urlopen)
+    client = llm_mod.LLM("http://llm.invalid/v1")
+    assert client.json("s", "u", {"type": "object"}) == {"x": 1}
+    assert len(calls) == 2 and "response_format" not in calls[1]
+
+
+def test_pipeline_runs_the_assistant_every_poll():
+    from budget_robot.drive import MemoryDrive
+    from budget_robot.pipeline import Pipeline
+
+    _store, book = make_book([("Kroger", -50)])
+    drive = MemoryDrive()
+    folders = drive.ensure_folders("Budget Robot")
+    assistant = Assistant(book, FakeLLM({"Kroger": ("Food", "Groceries", 0.9)}, {}), None)
+    result = Pipeline(drive, book, folders, assistant=assistant).run_once()  # New/ is empty
+    assert result.assist is not None and result.assist.applied_by_llm == 1
+    assert "LLM categorized 1" in result.summary and result.changed

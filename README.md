@@ -32,6 +32,7 @@ Full account numbers are never stored: only the last 4 digits.
 | Transactions | One row per transaction. Edit `category`, `subcategory` and `notes` freely. Set `status` to `reviewed` once you've checked a row. |
 | Budget | One row per spending category: your `monthly_target`, this month and last month, your 12-month average and a `suggested_target` from it, what's left this month, your share of total spending, and the national average for comparison. |
 | Subscriptions | Every charge that repeats on a schedule (weekly to yearly), rebuilt after each import: typical and latest amount, yearly cost, next expected charge, and flags for *new*, *price increase*, *missed* and *free trial converted*. Fill in `decision` (keep, cancel, review) and `notes`; they're kept when the tab is rebuilt. |
+| Research | Suggestions for merchants no rule covers, from your LLM or a web search: suggested category, reason, sources. Type `accept` (edit the category first if you like) to save a rule and fill in those transactions, or `reject`. Used once an LLM server is set. |
 | Categories | Your categories. Add, rename or remove rows. |
 | Rules | `pattern` + `match_type` (`exact`, `starts with`, `contains`, `regex`) → `category`. Optional `min_amount`/`max_amount` (the amount's size) and `account`. The most specific rule wins. |
 | Accounts | Rename an account in the `account` column; later imports use your name. Don't change `key`. |
@@ -108,6 +109,30 @@ docker compose up -d
 docker compose logs -f                     # watch the first imports
 ```
 
+### 3. Your LLM server and web research (optional)
+
+Without an LLM server, only your Rules categorize. To have your own OpenAI-compatible server categorize the rest,
+set in `.env`:
+
+```bash
+BUDGET_ROBOT_LLM_URL=http://your-llm-server:8080/v1
+#BUDGET_ROBOT_LLM_MODEL=a-model-name     # empty = the server's default
+```
+
+Confident answers are applied (`confidence` shows `llm 0.92`); the rest go to the **Research** tab for you.
+
+For merchants the model doesn't recognise, the worker can look them up on the web through a private
+[SearxNG](https://docs.searxng.org/) container that Compose runs next to it. Only the merchant name, with digits
+removed, is searched; amounts, dates and person-to-person payments (Zelle, Venmo, checks and the like) never are.
+Research suggestions always wait for your `accept`. To turn it on, add to `.env`:
+
+```bash
+BUDGET_ROBOT_SEARXNG_URL=http://searxng:8080
+SEARXNG_SECRET=<output of: openssl rand -hex 32>
+```
+
+and start with the `research` profile: `docker compose --profile research up -d`.
+
 Share the **Budget Robot** folder and the **Budget Robot** Sheet with anyone else in the household as Editor. They
 can drop files into `New/` and edit categories too.
 
@@ -115,6 +140,7 @@ can drop files into `New/` and edit categories too.
 
 - Drop statements into `New/`. Within 5 minutes they're in the Sheet.
 - `docker compose run --rm worker run-once` imports right away.
+- Check the **Research** tab for suggestions waiting for `accept` or `reject`.
 - Review the **Subscriptions** tab now and then for services you no longer use (`subscriptions` rebuilds it on demand).
 - `docker ps` shows the container as unhealthy if no poll has succeeded for 30 minutes (for example, an expired
   sign-in: run `auth` again).
@@ -147,6 +173,9 @@ src/budget_robot/
   parsers/        ofx.py (OFX/QFX/QBO), tabular.py (CSV/XLSX/XLS + profiles)
   categorize.py   payee clean-up and rules
   transfers.py    pairing transfers between your accounts
+  recurring.py    subscriptions and other recurring charges
+  research.py     LLM categorizing and web research, the Research tab
+  llm.py          OpenAI-compatible client asking for JSON
   sheet.py        Sheet reads and writes (Google and in-memory)
   drive.py        Drive folders (Google and in-memory)
   schema.py       tabs, columns, default categories, Budget formulas
@@ -156,8 +185,8 @@ src/budget_robot/
 ## Roadmap
 
 1. **Statements to Sheet** (done): the importers, rules, transfers, budget tab and privacy scan described above.
-2. **Local LLM**: your LLM server categorizes what rules don't cover, proposes profiles for new spreadsheet layouts,
-   and your corrections become rules.
+2. **Local LLM** (in progress): your LLM server categorizes what rules don't cover, with web research for merchants
+   it doesn't recognise (done); next, your corrections become rules and it proposes profiles for new layouts.
 3. **PDFs**: utility bills and pay stubs, OCR for scans, balance checks.
 4. **Investments and reporting**: holdings, net worth, dashboard charts and monthly summary Docs.
 

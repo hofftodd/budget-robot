@@ -22,9 +22,17 @@ class Settings(BaseSettings):
     google_client_secret: str = ""
     log_level: str = "INFO"
 
-    # Phase 2: your LLM server, any OpenAI-compatible endpoint. Read now so one .env serves every phase.
-    llm_url: str = "http://localhost:8080/v1"
+    # Your LLM server: any OpenAI-compatible endpoint, e.g. http://your-llm-server:8080/v1. Empty = rules only.
+    llm_url: str = ""
     llm_api_key: str = ""
+    llm_model: str = ""  # the model that categorizes; empty = the server's default
+    llm_timeout_seconds: float = 120.0
+    llm_confidence: float = 0.75  # below this, the model's category isn't applied and the merchant is researched
+    llm_per_poll: int = 200  # merchants asked about per poll, so a big backfill is spread over a few polls
+
+    # Web research for merchants the model can't place: a self-hosted SearxNG. Empty = no research.
+    searxng_url: str = ""  # e.g. http://searxng:8080 (the Compose service of that name)
+    research_per_poll: int = 20
 
     @property
     def secrets_dir(self) -> Path:

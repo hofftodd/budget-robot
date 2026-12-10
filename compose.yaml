@@ -4,6 +4,7 @@
 #   docker compose run --rm worker auth                          # once; see README "Google setup"
 #   docker compose run --rm worker init                          # once: creates the folders and the Sheet
 #   docker compose up -d
+#   docker compose --profile research up -d                     # with web research (see README)
 services:
   worker:
     build: .
@@ -14,6 +15,21 @@ services:
         required: false   # every setting has a default; copy .env.example to .env to change them
     volumes:
       - ./data:/data
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+  # Optional: a private SearxNG used to look up merchants your LLM doesn't recognise. Only the worker can reach it.
+  # Turn on with --profile research and BUDGET_ROBOT_SEARXNG_URL=http://searxng:8080 in .env.
+  searxng:
+    image: docker.io/searxng/searxng:latest
+    profiles: [research]
+    restart: unless-stopped
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-}
+      SEARXNG_BASE_URL: http://searxng:8080/
+    volumes:
+      - ./deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro
     logging:
       driver: json-file
       options: {max-size: "10m", max-file: "3"}

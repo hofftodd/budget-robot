@@ -12,6 +12,7 @@ How Budget Robot is built and why. For setup and day-to-day use, see the [README
 - [The Sheet](#the-sheet)
 - [Duplicates and identity](#duplicates-and-identity)
 - [Categorizing](#categorizing)
+- [LLM and web research](#llm-and-web-research)
 - [Transfers](#transfers)
 - [Budget and targets](#budget-and-targets)
 - [Subscriptions](#subscriptions)
@@ -44,13 +45,15 @@ How Budget Robot is built and why. For setup and day-to-day use, see the [README
                               Failed/             ◄──move──┤   ┌──────────────────┐
                               Summaries/                   └───┤  worker          │
                                                                │  (this project)  │──► LLM server
-  read, correct,   ◄──────►  Sheet: Transactions, Budget, ◄───┤                  │    (Phase 2+,
-  set targets                 Categories, Rules, Accounts,     └──────────────────┘     OpenAI-compatible)
+  read, correct,   ◄──────►  Sheet: Transactions, Budget, ◄───┤                  │    (OpenAI-compatible)
+  set targets                 Subscriptions, Research,         │                  │──► SearxNG (optional,
+                              Categories, Rules, Accounts,     └──────────────────┘    same Compose project)
                               Imports, Profiles
 ```
 
-The worker is the only moving part. It makes outgoing connections only: to Google's APIs and, from Phase 2, to your
-LLM server. Nothing listens for incoming connections.
+The worker is the only moving part. It makes outgoing connections only: to Google's APIs, to your LLM server, and
+(if research is on) to a private SearxNG container next to it, which in turn queries public search engines with
+merchant names only. Nothing listens for incoming connections.
 
 ## Components
 
@@ -159,7 +162,38 @@ The account key doesn't include your display name, so renaming an account doesn'
 2. **Rules**, most specific first: `exact`, then `starts with`, then `contains`, then `regex`; within a type, rules
    with amount or account limits beat those without, and longer patterns beat shorter ones. Amount limits compare
    the amount's size.
-3. **No rule matched**: the row is marked `needs review`. From Phase 2, the LLM categorizes it instead (below).
+3. **No rule matched**: the row is marked `needs review`, and the LLM step picks it up (below).
+
+## LLM and web research
+
+`research.py` runs at the end of every poll, after imports and transfer pairing, over every row still marked
+`needs review` with no category and no transfer. Rows are grouped by cleaned payee, so each merchant is handled
+once however many transactions it has.
+
+1. **Your LLM** (`llm.py`, any OpenAI-compatible server) gets merchant names in batches of 10, each with only
+   "money in" or "money out", plus your Categories tab. It answers category, subcategory and a confidence from 0 to
+   1 as JSON (a JSON schema where the server supports structured output; otherwise the reply is parsed and retried
+   once). Answers outside your category list count as "not sure". At or above `llm_confidence` (0.75 by default)
+   the category is applied, with `confidence` set to `llm 0.92` and `ai_category` recording it.
+2. **Web research**, only if `searxng_url` is set and the model wasn't sure: the merchant name, with digits
+   removed, is searched on a private SearxNG instance. Payees that may name a person or are money movement
+   (Zelle, Venmo, Cash App, checks, transfers, deposits, payroll, ATM, fees and similar) are never searched. The
+   model reads the top results and suggests a category with a one-sentence reason; up to 3 result links are kept
+   as sources. At most `research_per_poll` merchants (20) are searched per poll.
+3. **The Research tab** is both the review queue and the cache. Every merchant that wasn't applied in step 1 gets a
+   row: suggestion, confidence, reason, sources, number of waiting transactions, and status `waiting for you`. A
+   merchant with a row is never asked about or searched again, so research happens once per merchant.
+4. **Your decision.** `accept` (after editing the suggested category if you like) saves an `exact` rule for the
+   payee, created by `research`, and fills in the waiting transactions (`confidence` = `research`); later imports
+   are matched by the rule. `reject` marks the row `rejected` and the merchant stays for you to categorize by hand.
+   A suggested category that isn't in the Categories tab is flagged instead of applied.
+
+Research suggestions are never applied without your `accept`, because a web page can be wrong or misleading. Web
+text reaches the model only as data inside the prompt, and the only thing the model can do with it is pick one of
+your categories.
+
+If the LLM server or the search is unreachable, the step logs the error and tries again next poll; imports and
+rules are unaffected. A large backfill is spread over polls (`llm_per_poll`, 200 merchants).
 
 ## Transfers
 
@@ -237,7 +271,11 @@ always-on machine on your network:
 **In the app**
 
 - Full account numbers are never stored or logged: only the last 4 digits (`models.mask_account`).
-- Statements stay in your Drive. From Phase 2 they're read by your own LLM server only.
+- Statements stay in your Drive and are read by the worker only. The LLM server gets merchant names and whether
+  money went in or out, nothing more.
+- Web research is off unless you set `searxng_url`. When on, the only thing that leaves your network is a
+  merchant name with digits removed, sent by your own SearxNG to public search engines. Amounts, dates, account
+  numbers and person-to-person payees are never searched.
 - The worker appends rows and updates only its own columns; it never deletes your rows. Originals stay in
   `Processed/`, so any import can be traced back to its file.
 
@@ -266,7 +304,9 @@ always-on machine on your network:
 
 ## Roadmap
 
-**Phase 2: local LLM.** The worker calls your LLM server through its OpenAI-compatible API
+**Phase 2: local LLM.** Built so far: categorizing what rules don't cover, and web research for merchants the
+model doesn't recognise ([above](#llm-and-web-research)). Still to come: learning from corrections, profiles for new
+layouts, and roles for more models. The worker calls your LLM server through its OpenAI-compatible API
 (`/v1/chat/completions`), configured by URL and optional API key. Models are chosen by role in settings, so
 changing models is a configuration change:
 

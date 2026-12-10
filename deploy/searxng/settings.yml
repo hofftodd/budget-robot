@@ -1,0 +1,19 @@
+# SearxNG settings for Budget Robot's merchant research (compose profile "research").
+# Only the worker talks to it, over the Compose network; no port is published.
+# The secret key comes from the SEARXNG_SECRET environment variable (set it in .env).
+use_default_settings: true
+
+general:
+  instance_name: "budget-robot-search"
+  enable_metrics: false
+
+server:
+  limiter: false          # only the worker uses it
+  image_proxy: false
+  public_instance: false
+
+search:
+  safe_search: 1
+  formats:
+    - html
+    - json                # the worker reads results as JSON

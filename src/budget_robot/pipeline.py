@@ -13,6 +13,7 @@ from budget_robot.drive import Drive, DriveFile, Folders
 from budget_robot.models import Statement, Transaction, assign_ids
 from budget_robot.parsers import ParseError, ofx, tabular
 from budget_robot.recurring import find_recurring
+from budget_robot.research import Assistant, AssistResult
 from budget_robot.sheet import Book, Record, parse_sheet_date
 from budget_robot.transfers import Candidate, pair_transfers
 
@@ -33,14 +34,30 @@ class FileResult:
 @dataclass
 class RunResult:
     files: list[FileResult] = field(default_factory=list)
+    assist: AssistResult | None = None
 
     @property
     def summary(self) -> str:
         if not self.files:
-            return "New/ is empty"
-        added = sum(f.rows_added for f in self.files)
-        failed = sum(f.status == "failed" for f in self.files)
-        return f"{len(self.files)} file(s), {added} transaction(s) added, {failed} failed"
+            text = "New/ is empty"
+        else:
+            added = sum(f.rows_added for f in self.files)
+            failed = sum(f.status == "failed" for f in self.files)
+            text = f"{len(self.files)} file(s), {added} transaction(s) added, {failed} failed"
+        a = self.assist
+        if a is not None and (a.applied_by_llm or a.queued or a.accepted or a.errors):
+            text += (
+                f"; LLM categorized {a.applied_by_llm}, {a.researched} merchant(s) researched, "
+                f"{a.queued} new in Research, {a.accepted} accepted ({a.filled} filled in)"
+            )
+            if a.errors:
+                text += f", {len(a.errors)} error(s)"
+        return text
+
+    @property
+    def changed(self) -> bool:
+        a = self.assist
+        return bool(self.files) or (a is not None and bool(a.applied_by_llm or a.queued or a.accepted or a.errors))
 
 
 def _now() -> dt.datetime:
@@ -70,14 +87,31 @@ def _existing_transaction(rec: Record) -> Transaction | None:
 
 
 class Pipeline:
-    def __init__(self, drive: Drive, book: Book, folders: Folders, now: Callable[[], dt.datetime] = _now) -> None:
+    def __init__(
+        self,
+        drive: Drive,
+        book: Book,
+        folders: Folders,
+        now: Callable[[], dt.datetime] = _now,
+        assistant: Assistant | None = None,
+    ) -> None:
         self.drive = drive
         self.book = book
         self.folders = folders
         self.now = now
+        self.assistant = assistant
         self._waiting_noted: set[str] = set()
 
     def run_once(self) -> RunResult:
+        result = self._import_new()
+        if self.assistant is not None:
+            # After imports, so new rows are included and transfers are already paired.
+            result.assist = self.assistant.run()
+            if result.assist.applied_by_llm or result.assist.filled:
+                self.refresh_subscriptions()
+        return result
+
+    def _import_new(self) -> RunResult:
         result = RunResult()
         files = self.drive.list_files(self.folders.new)
         if not files:

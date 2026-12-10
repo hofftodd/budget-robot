@@ -198,6 +198,28 @@ class GoogleSheetStore:
                     }
                 }
             )
+        if name == schema.RESEARCH and "decision" in headers:
+            j = headers.index("decision")
+            requests.append(
+                {
+                    "setDataValidation": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 1,
+                            "startColumnIndex": j,
+                            "endColumnIndex": j + 1,
+                        },
+                        "rule": {
+                            "condition": {
+                                "type": "ONE_OF_LIST",
+                                "values": [{"userEnteredValue": "accept"}, {"userEnteredValue": "reject"}],
+                            },
+                            "showCustomUi": True,
+                            "strict": False,
+                        },
+                    }
+                }
+            )
         self.api.batchUpdate(spreadsheetId=self.id, body={"requests": requests}).execute()
         self._headers[name] = list(headers)
 
@@ -387,6 +409,14 @@ class Book:
     def transactions(self) -> list[Record]:
         return self.store.read(schema.TRANSACTIONS)
 
+    def categories(self) -> list[tuple[str, str, str]]:
+        """(category, subcategory, kind) from the Categories tab."""
+        out = []
+        for r in self.store.read(schema.CATEGORIES):
+            if r.get("category").strip():
+                out.append((r.get("category").strip(), r.get("subcategory").strip(), r.get("kind").strip()))
+        return out
+
     # -- writes
 
     def fill_targets(self, overwrite: bool = False) -> list[tuple[str, Decimal]]:
@@ -406,6 +436,35 @@ class Book:
             done.append((r.get("category"), suggested))
         self.store.update(schema.BUDGET, updates)
         return done
+
+    def add_rule(
+        self,
+        *,
+        id: str,
+        pattern: str,
+        match_type: str,
+        category: str,
+        subcategory: str = "",
+        created_by: str = "you",
+        notes: str = "",
+    ) -> None:
+        """Add a rule, unless one with this id is already there."""
+        if any(r.get("id") == id for r in self.store.read(schema.RULES)):
+            return
+        self.store.append(
+            schema.RULES,
+            [
+                {
+                    "id": id,
+                    "pattern": pattern,
+                    "match_type": match_type,
+                    "category": category,
+                    "subcategory": subcategory,
+                    "created_by": created_by,
+                    "notes": notes,
+                }
+            ],
+        )
 
     def add_profile(self, p: Profile, negate_unknown: bool = False) -> None:
         """Save a layout. With negate_unknown, negate is left blank for you to fill in."""

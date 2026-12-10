@@ -38,7 +38,27 @@ def _connect(settings: Settings, create_sheet: bool = False):  # type: ignore[no
     if added:
         log.info("Added tabs: %s", ", ".join(added))
         _drop_default_tab(sheets_api, sheet_id)
-    return Pipeline(drive, book, folders), sheet_id, folders
+    return Pipeline(drive, book, folders, assistant=_assistant(settings, book)), sheet_id, folders
+
+
+def _assistant(settings: Settings, book):  # type: ignore[no-untyped-def]
+    """The LLM (and web research) step, if an LLM server is configured."""
+    from budget_robot.llm import LLM
+    from budget_robot.research import Assistant, SearxNG
+
+    if not settings.llm_url:
+        return None
+    llm = LLM(settings.llm_url, settings.llm_api_key, settings.llm_model, settings.llm_timeout_seconds)
+    search = SearxNG(settings.searxng_url) if settings.searxng_url else None
+    log.info("LLM categorizing on%s", ", with web research" if search else "")
+    return Assistant(
+        book,
+        llm,
+        search,
+        min_confidence=settings.llm_confidence,
+        llm_per_poll=settings.llm_per_poll,
+        research_per_poll=settings.research_per_poll,
+    )
 
 
 def _drop_default_tab(sheets_api, sheet_id: str) -> None:  # type: ignore[no-untyped-def]
@@ -105,7 +125,7 @@ def cmd_serve(settings: Settings) -> int:
                 pipeline, sheet_id, _ = _connect(settings)
                 log.info("Watching New/ every %.0f min; Sheet %s", settings.poll_minutes, sheet_id)
             result = pipeline.run_once()
-            if result.files:
+            if result.changed:
                 log.info("Poll: %s", result.summary)
             _heartbeat(settings)
         except SystemExit:

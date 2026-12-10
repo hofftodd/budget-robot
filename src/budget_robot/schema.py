@@ -14,6 +14,7 @@ BUDGET = "Budget"
 IMPORTS = "Imports"
 PROFILES = "Profiles"
 SUBSCRIPTIONS = "Subscriptions"
+RESEARCH = "Research"
 
 TABS: dict[str, list[str]] = {
     TRANSACTIONS: [
@@ -90,11 +91,26 @@ TABS: dict[str, list[str]] = {
         "next_expected",
         "key",
     ],
+    # Suggestions for merchants no rule covers, waiting for "accept" or "reject" in decision. Also the cache: a
+    # merchant listed here is never asked about or searched again.
+    RESEARCH: [
+        "payee",
+        "suggested_category",
+        "suggested_subcategory",
+        "confidence",
+        "reason",
+        "decision",
+        "status",
+        "transactions",
+        "sources",
+        "searched_at",
+        "key",
+    ],
     PROFILES: ["fingerprint", "name", "account", "institution", "negate", "date_format", "columns", "created_by"],
 }
 
 # Order of tabs in a new Sheet.
-TAB_ORDER = [TRANSACTIONS, BUDGET, SUBSCRIPTIONS, CATEGORIES, RULES, ACCOUNTS, IMPORTS, PROFILES]
+TAB_ORDER = [TRANSACTIONS, BUDGET, SUBSCRIPTIONS, RESEARCH, CATEGORIES, RULES, ACCOUNTS, IMPORTS, PROFILES]
 
 # Default categories: (category, subcategory, kind). kind is expense, income or transfer; the Budget tab gets one
 # row per expense category. The groups follow the U.S. Bureau of Labor Statistics Consumer Expenditure Survey, so
