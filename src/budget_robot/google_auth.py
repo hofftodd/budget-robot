@@ -1,13 +1,15 @@
 """Google sign-in as you, with an OAuth "desktop app" client from your own Google Cloud project.
 
-Sign in once with `budget-robot auth`. It listens on the auth port inside the container; with an SSH tunnel from
-your computer (ssh -L 8765:localhost:8765 your-docker-host) the sign-in page's redirect reaches it. The refresh token is
-saved in the secrets volume, readable only by the worker's user.
+Sign in once with `budget-robot auth`: open the link it prints in any browser, approve, and paste back the address
+of the page Google sends you to. The refresh token is saved in the secrets volume, readable only by the worker's
+user.
 """
 
 from __future__ import annotations
 
 import os
+import urllib.parse
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -45,31 +47,54 @@ def client_config(client_id: str, client_secret: str) -> dict[str, Any]:
     }
 
 
+def code_from_pasted(text: str) -> str:
+    """Accept the whole redirect address from the browser's address bar, or just the code in it."""
+    text = text.strip().strip("'\"")
+    if "code=" in text:
+        query = urllib.parse.urlparse(text).query or text.split("?", 1)[-1]
+        values = urllib.parse.parse_qs(query).get("code")
+        if values:
+            return values[0]
+    if not text or " " in text or text.startswith("http"):
+        raise NotSignedIn("That doesn't look like the sign-in address. Run auth again and paste the whole address.")
+    return text
+
+
 def sign_in(
-    client_secret_file: Path, token_file: Path, port: int, client_id: str = "", client_secret: str = ""
+    client_secret_file: Path,
+    token_file: Path,
+    port: int,
+    client_id: str = "",
+    client_secret: str = "",
+    read_line: Callable[[str], str] = input,
 ) -> None:
-    from google_auth_oauthlib.flow import InstalledAppFlow
+    """Sign in by copy and paste, so no network path between the browser and the worker is needed.
+
+    You open the printed link anywhere, approve, and land on a localhost page that fails to load. That page's
+    address holds a one-time code; pasting it back here finishes the sign-in.
+    """
+    from google_auth_oauthlib.flow import Flow
 
     if client_secret_file.exists():
-        flow = InstalledAppFlow.from_client_secrets_file(str(client_secret_file), SCOPES)
+        flow = Flow.from_client_secrets_file(str(client_secret_file), SCOPES)
     elif client_id and client_secret:
-        flow = InstalledAppFlow.from_client_config(client_config(client_id, client_secret), SCOPES)
+        flow = Flow.from_client_config(client_config(client_id, client_secret), SCOPES)
     else:
         raise NotSignedIn(
             f"No OAuth client: save its JSON file as {client_secret_file}, or set BUDGET_ROBOT_GOOGLE_CLIENT_ID and "
             "BUDGET_ROBOT_GOOGLE_CLIENT_SECRET in .env (see README, Google setup)."
         )
-    creds = flow.run_local_server(
-        host="localhost",
-        bind_addr="0.0.0.0",
-        port=port,
-        open_browser=False,
-        authorization_prompt_message="Open this link in a browser on the computer with the SSH tunnel:\n{url}\n",
-        success_message="Budget Robot is signed in. You can close this tab.",
-        access_type="offline",
-        prompt="consent",
+    flow.redirect_uri = f"http://localhost:{port}/"
+    url, _ = flow.authorization_url(access_type="offline", prompt="consent")
+    print("\n1. Open this link in any browser and approve:\n")
+    print(url)
+    print(
+        "\n2. The browser then shows \"This site can't be reached\" (that's expected)."
+        "\n3. Copy the whole address from its address bar (it starts with http://localhost) and paste it here.\n"
     )
-    _write_private(token_file, creds.to_json())
+    code = code_from_pasted(read_line("Address: "))
+    flow.fetch_token(code=code)
+    _write_private(token_file, flow.credentials.to_json())
 
 
 def credentials(token_file: Path) -> Credentials:

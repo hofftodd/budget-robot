@@ -209,9 +209,10 @@ too, with their category, so the tab can be filtered to true subscriptions.
 - **OAuth as the user**, with a "desktop app" client in your own Google Cloud project. A service account can't own
   files in a personal Drive and can't see files you upload without extra sharing.
 - **Scopes**: Drive (to see and move files you upload), Sheets, Docs (Phase 4 summaries).
-- **Sign-in** happens once with `auth`, which listens on a local port inside the container; an SSH tunnel from your
-  computer carries the browser redirect to it. The refresh token is saved with owner-only permissions in the data
-  volume.
+- **Sign-in** happens once with `auth`, by copy and paste: it prints Google's consent link, you approve in any
+  browser, and paste back the address of the `localhost` page Google redirects to, which carries a one-time code
+  (with PKCE). No port or tunnel to the host is needed. The refresh token is saved with owner-only permissions in
+  the data volume.
 - **Audience "Personal"** in the Google Auth Platform where offered: only the owner signs in, no verification, no
   token expiry. Otherwise "External" and published "In production"; in "Testing", Google expires refresh tokens
   after 7 days. It can stay unverified for personal use.

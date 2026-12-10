@@ -89,15 +89,18 @@ sudo chown -R 1000:1000 data               # the container runs as uid 1000
 docker compose build
 ```
 
-Sign in once. From your laptop, open an SSH tunnel so Google's sign-in page can hand the result back:
+Sign in once:
 
 ```bash
-ssh -L 8765:localhost:8765 your-docker-host
-# then, in that session, in the budget-robot folder:
-docker compose run --rm -p 127.0.0.1:8765:8765 worker auth
+docker compose run --rm worker auth
 ```
 
-Open the link it prints in your laptop's browser and approve. Then create the folders and the Sheet, and start it:
+Open the link it prints in any browser and approve. Google then sends the browser to a `http://localhost:8765/...`
+page that won't load; that's expected. Copy that page's whole address from the address bar, paste it at the
+`Address:` prompt and press Enter. You should see `Signed in`, and `data/secrets/token.json` now exists. (The address
+holds a one-time code that expires in a few minutes, so paste it promptly and don't share it.)
+
+Then create the folders and the Sheet, and start it:
 
 ```bash
 docker compose run --rm worker init        # prints the Sheet and folder links

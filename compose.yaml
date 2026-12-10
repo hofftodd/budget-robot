@@ -1,7 +1,7 @@
 # On the Docker host:
 #   cp .env.example .env            # then edit it (optional: every setting has a default)
 #   docker compose build
-#   docker compose run --rm -p 127.0.0.1:8765:8765 worker auth   # once; see README "Google setup"
+#   docker compose run --rm worker auth                          # once; see README "Google setup"
 #   docker compose run --rm worker init                          # once: creates the folders and the Sheet
 #   docker compose up -d
 services:
