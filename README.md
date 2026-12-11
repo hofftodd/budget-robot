@@ -41,6 +41,13 @@ Full account numbers are never stored: only the last 4 digits.
 
 The worker finds columns by their header names, so you can add your own columns at the right.
 
+**How it looks.** Each time it starts and after each import, the worker styles its tabs: colored headers and tabs,
+alternating rows, money, date and percent formats, and dropdowns for category, subcategory (from the Categories
+tab), status, decision, match type and the like. Columns you fill in have a light yellow background. Rows that need
+review are highlighted, and Budget shows over-target categories in red. Columns only the worker uses (ids, keys) are
+hidden; unhide them any time. It replaces the alternating colors and conditional formatting on its own tabs each
+time, so add your own highlights on a tab of your own.
+
 **Categories and targets.** The default categories follow the groups of the U.S. Bureau of Labor Statistics
 [Consumer Expenditure Survey](https://www.bls.gov/news.release/cesan.htm), with subcategories like those in common
 budgeting apps. The Budget tab shows the survey's 2025 averages per household (`national_avg_monthly`,
@@ -178,6 +185,7 @@ src/budget_robot/
   research.py     LLM categorizing and web research, the Research tab
   llm.py          OpenAI-compatible client asking for JSON
   sheet.py        Sheet reads and writes (Google and in-memory)
+  sheet_format.py colors, number formats, dropdowns and highlights
   drive.py        Drive folders (Google and in-memory)
   schema.py       tabs, columns, default categories, Budget formulas
   google_auth.py  OAuth sign-in and token storage

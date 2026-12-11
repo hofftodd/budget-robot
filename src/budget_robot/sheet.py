@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import re
 from dataclasses import dataclass
 from decimal import Decimal
@@ -19,6 +20,8 @@ from budget_robot.categorize import Rule, to_decimal
 from budget_robot.models import Account, Transaction, mask_numbers
 from budget_robot.parsers.tabular import Profile
 from budget_robot.recurring import Recurring
+
+log = logging.getLogger(__name__)
 
 
 class Formula(str):
@@ -223,6 +226,34 @@ class GoogleSheetStore:
         self.api.batchUpdate(spreadsheetId=self.id, body={"requests": requests}).execute()
         self._headers[name] = list(headers)
 
+    def format_tabs(self) -> int:
+        """Apply sheet_format's look to every tab the worker knows. Returns the number of tabs styled."""
+        from budget_robot.sheet_format import format_requests
+
+        meta = self.api.get(
+            spreadsheetId=self.id, fields="sheets(properties(sheetId,title),conditionalFormats,bandedRanges)"
+        ).execute()
+        requests: list[dict[str, Any]] = []
+        styled = 0
+        for s in meta.get("sheets", []):
+            title = s["properties"]["title"]
+            if title not in schema.TABS:
+                continue
+            headers = self.headers(title)
+            if not headers:
+                continue
+            requests += format_requests(
+                title,
+                headers,
+                s["properties"]["sheetId"],
+                old_rules=len(s.get("conditionalFormats", [])),
+                old_bandings=[b["bandedRangeId"] for b in s.get("bandedRanges", [])],
+            )
+            styled += 1
+        if requests:
+            self.api.batchUpdate(spreadsheetId=self.id, body={"requests": requests}).execute()
+        return styled
+
     def _read_values(self, tab: str) -> list[list[Any]]:
         result = (
             self.api.values()
@@ -353,6 +384,16 @@ class Book:
                     )
                 self.store.append(tab, rows)
         return added
+
+    def restyle(self) -> None:
+        """Re-apply colors, formats and dropdowns, if the store supports it (the Google one does)."""
+        format_tabs = getattr(self.store, "format_tabs", None)
+        if format_tabs is None:
+            return
+        try:
+            format_tabs()
+        except Exception:  # how it looks must never stop an import
+            log.warning("Couldn't format the Sheet", exc_info=True)
 
     def refresh_budget_formulas(self) -> int:
         """Rewrite the formula columns of existing Budget rows, so formula fixes reach Sheets made earlier."""

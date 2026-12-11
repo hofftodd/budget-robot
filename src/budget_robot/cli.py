@@ -39,6 +39,7 @@ def _connect(settings: Settings, create_sheet: bool = False):  # type: ignore[no
         log.info("Added tabs: %s", ", ".join(added))
         _drop_default_tab(sheets_api, sheet_id)
     book.refresh_budget_formulas()
+    book.restyle()
     redacted = book.redact_numbers()
     if redacted:
         log.info("Masked long numbers in %d transaction(s)", redacted)

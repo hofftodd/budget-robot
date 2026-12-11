@@ -136,6 +136,7 @@ class Pipeline:
                 log.info("%s: %s %s", f.name, fr.status, fr.message)
         if any(fr.rows_added for fr in result.files):
             self.refresh_subscriptions()
+            self.book.restyle()  # new rows get the same formats and dropdowns
         return result
 
     def refresh_subscriptions(self) -> int:
