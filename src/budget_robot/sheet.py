@@ -16,7 +16,7 @@ from decimal import Decimal
 from typing import Any, Protocol
 
 from budget_robot import schema
-from budget_robot.categorize import Rule, to_decimal
+from budget_robot.categorize import STATUS_REVIEW, STATUS_REVIEWED, Rule, clean_payee, to_decimal
 from budget_robot.models import Account, Transaction, mask_numbers
 from budget_robot.parsers.tabular import Profile
 from budget_robot.recurring import Recurring
@@ -444,6 +444,37 @@ class Book:
             if r.get("category").strip():
                 updates.append((r.row, {k: Formula(v) for k, v in schema.budget_formulas(r.row).items()}))
         self.store.update(schema.BUDGET, updates)
+        return len(updates)
+
+    def reclean_payees(self) -> int:
+        """Re-run payee clean-up on rows you haven't marked reviewed, after the clean-up improves.
+
+        Research rows still waiting for a merchant name that no longer exists are removed. Returns rows changed.
+        """
+        updates: list[tuple[int, Row]] = []
+        waiting: set[str] = set()
+        for r in self.store.read(schema.TRANSACTIONS):
+            payee = r.get("payee")
+            if r.get("status") != STATUS_REVIEWED and r.get("payee_raw").strip():
+                new = clean_payee(r.get("payee_raw"), r.get("memo"))
+                if new != payee:
+                    updates.append((r.row, {"payee": new}))
+                    payee = new
+            if r.get("status") == STATUS_REVIEW and not r.get("category").strip():
+                waiting.add(" ".join(payee.upper().split()))
+        self.store.update(schema.TRANSACTIONS, updates)
+        if updates and schema.RESEARCH in self.store.tab_names():
+            records = self.store.read(schema.RESEARCH)
+            keep = [
+                r
+                for r in records
+                if r.get("decision").strip() or r.get("status") != "waiting for you" or r.get("key") in waiting
+            ]
+            if len(keep) != len(records):
+                headers = schema.TABS[schema.RESEARCH]
+                self.store.clear_rows(schema.RESEARCH)
+                if keep:
+                    self.store.append(schema.RESEARCH, [{h: r.get(h) for h in headers} for r in keep])
         return len(updates)
 
     def redact_numbers(self) -> int:

@@ -52,8 +52,8 @@ def test_import_categorize_transfer_and_file_away(env, fixture_bytes):
     assert by_payee["Kroger"]["month"] == "2026-11"
     assert by_payee["Example Electric Co"]["status"] == "needs review"
     # The checking transfer and the card payment were paired, the second one in a later file.
-    out = by_payee["Online Transfer To"]
-    pay = by_payee["Automatic Payment - Thank You"]
+    out = by_payee["Online Transfer To Card"]
+    pay = by_payee["Automatic Payment"]
     assert out["category"] == pay["category"] == "Transfer"
     assert out["transfer_id"] == pay["transfer_id"] != ""
 
@@ -172,7 +172,7 @@ def test_subscriptions_refresh_after_import(env):
     drive.put(folders.new, "card.csv", "\n".join(lines).encode())
     pipeline.run_once()
     subs = rows(store, schema.SUBSCRIPTIONS)
-    assert [(s["payee"], s["cadence"]) for s in subs] == [("Streamflix.Com", "monthly")]
+    assert [(s["payee"], s["cadence"]) for s in subs] == [("streamflix.com", "monthly")]
 
 
 def test_headers_read_as_plain_text_and_old_ones_are_renamed():
@@ -188,3 +188,27 @@ def test_headers_read_as_plain_text_and_old_ones_are_renamed():
     assert book.relabel_headers() == [schema.RULES]
     assert store.header_cells(schema.RULES)[-2:] == ["Notes", "my notes"]
     assert book.relabel_headers() == []
+
+
+def test_reclean_payees_skips_reviewed_rows_and_prunes_research():
+    store = MemorySheetStore()
+    book = Book(store)
+    book.ensure_template()
+    store.append(
+        schema.TRANSACTIONS,
+        [
+            {"id": "a", "payee": "Dollar Stop 6147 S", "payee_raw": "DOLLAR STOP 6147 S HWY", "status": "needs review"},
+            {"id": "b", "payee": "My Name", "payee_raw": "DOLLAR STOP 6147 S HWY", "status": "reviewed"},
+        ],
+    )
+    store.append(
+        schema.RESEARCH,
+        [
+            {"payee": "Dollar Stop 6147 S", "status": "waiting for you", "key": "DOLLAR STOP 6147 S"},
+            {"payee": "Kept", "status": "waiting for you", "decision": "accept", "key": "KEPT"},
+        ],
+    )
+    assert book.reclean_payees() == 1
+    assert [r["payee"] for r in rows(store, schema.TRANSACTIONS)] == ["Dollar Stop", "My Name"]
+    assert [r["key"] for r in rows(store, schema.RESEARCH)] == ["KEPT"]
+    assert book.reclean_payees() == 0

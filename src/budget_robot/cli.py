@@ -42,10 +42,13 @@ def _connect(settings: Settings, create_sheet: bool = False):  # type: ignore[no
     if relabeled:
         log.info("Renamed headers to plain text in: %s", ", ".join(relabeled))
     book.refresh_budget_formulas()
-    book.restyle()
     redacted = book.redact_numbers()
     if redacted:
         log.info("Masked long numbers in %d transaction(s)", redacted)
+    recleaned = book.reclean_payees()
+    if recleaned:
+        log.info("Tidied the payee name on %d transaction(s)", recleaned)
+    book.restyle()
     return Pipeline(drive, book, folders, assistant=_assistant(settings, book)), sheet_id, folders
 
 

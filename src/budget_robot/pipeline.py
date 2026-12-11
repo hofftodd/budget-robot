@@ -286,7 +286,7 @@ class Pipeline:
                     duplicates += 1
                     continue
                 batch_ids.add(t.id)
-                t.payee = clean_payee(t.payee_raw)
+                t.payee = clean_payee(t.payee_raw, t.memo)
                 # After the id is set (from the original text), so ids stay stable.
                 t.payee_raw, t.memo = mask_numbers(t.payee_raw), mask_numbers(t.memo)
                 t.source_file = f.link or f.name

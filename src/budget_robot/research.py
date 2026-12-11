@@ -150,7 +150,9 @@ _SYSTEM = (
     "You sort bank transactions into a household budget's categories. You get only merchant names as they appear "
     "on a statement. Choose the category and subcategory from the list you are given, copied exactly. Give your "
     "confidence from 0 to 1: 0.9 or more only when the merchant is well known and the category is obvious. If you "
-    "don't recognize the merchant, say so with a low confidence rather than guessing."
+    "don't recognize the merchant, say so with a low confidence rather than guessing. Card purchases can read "
+    "like withdrawals: use Cash & ATM only for cash taken out at an ATM or teller. Payments to a credit card "
+    "company are Transfer."
 )
 
 _BATCH_SCHEMA: dict[str, Any] = {

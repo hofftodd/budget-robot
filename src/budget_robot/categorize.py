@@ -6,6 +6,7 @@ and learns new rules from your corrections; for now an uncovered transaction is 
 
 from __future__ import annotations
 
+import html
 import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -18,6 +19,7 @@ STATUS_REVIEWED = "reviewed"
 
 _PREFIXES = [
     r"POS (PURCHASE|DEBIT|WITHDRAWAL)",
+    r"POINT OF SALE (WITHDRAWAL|DEPOSIT|PURCHASE|RETURN)",
     r"DEBIT CARD (PURCHASE|PURCH)( -)?",
     r"PURCHASE AUTHORIZED ON \d\d/\d\d",
     r"PURCHASE( RETURN)?",
@@ -32,6 +34,10 @@ _PREFIXES = [
     r"SQ ?\*",
     r"TST ?\*",
     r"SP ?\*",
+    r"TM ?\*",
+    r"PY ?\*",
+    r"SP (?=\S+ \S)",  # Shopify stores on some cards, without the star
+    r"LS (?=\S+ \S)",  # Lightspeed
 ]
 _PREFIX_RE = re.compile(r"^(?:" + "|".join(_PREFIXES) + r")\s*", re.IGNORECASE)
 _NOISE = [
@@ -42,22 +48,61 @@ _NOISE = [
     re.compile(r"\b[A-Z]*\d{5,}[A-Z0-9]*\b", re.I),  # reference numbers
     re.compile(r"\s+\*+\s*"),
 ]
+# Where the merchant name ends and the rest (street address, ACH description, account digits) begins.
+_CUT = [
+    re.compile(r"\s+\(?\d{3}\)?[ -]?\d{3}-\d{4}\b.*$"),  # a phone number and what follows
+    re.compile(r"\s+-\s+.*$"),  # "PENNYMAC - CASH", "VERIZON WIRELESS - PAYMENTS"
+    re.compile(r"\s*••\d+.*$"),  # masked account digits and whatever follows
+    re.compile(r"(?<=[A-Za-z])\d{2,}\b.*$"),  # an address glued on: "ARTISAN BAKE338 NW 21ST"
+    re.compile(r"\s+\d[\d-]*\s+\S.*$"),  # a street number and what follows: "DOLLAR TREE 6147 S HWY 97"
+    re.compile(r"\s+\d{1,}$"),  # a trailing store or terminal number
+    re.compile(r"\s*\(.*$"),  # "MONTHLY INSTALLMENTS (9 OF 12)"
+    re.compile(r"\s+(&\s*)?\w$"),  # a cut-off last word: "BIG STORY BOOKS & M"
+    re.compile(r"\s+UNIT\b.*$", re.I),
+    re.compile(r"\s+(EXTERNAL\s+)?(WITHDRAWAL|DEPOSIT)$", re.I),
+    re.compile(r"\s+DEBIT(\s+CR\w*|\s+CARD)?$", re.I),
+]
 
 
-def clean_payee(raw: str) -> str:
+_DOMAIN = re.compile(r"\.(com|net|org|co|io|us)\b", re.I)
+_WORD = re.compile(r"[A-Za-z][A-Za-z']*")
+
+
+def _title(text: str) -> str:
+    """Title case that leaves "Macy's", "Rockymtn/Pacific" and "netflix.com" looking right."""
+    words = []
+    for w in text.split(" "):
+        if _DOMAIN.search(w):
+            words.append(w.lower())
+        else:
+            words.append(_WORD.sub(lambda m: m[0][:1].upper() + m[0][1:].lower(), w))
+    return " ".join(words)
+
+
+def clean_payee(raw: str, memo: str = "") -> str:
     """Turn a bank's payee text into a stable merchant name.
 
-    For example "POS PURCHASE STARBUCKS #1234 12/03" becomes "Starbucks".
+    For example "POS PURCHASE STARBUCKS #1234 12/03" becomes "Starbucks", and "DOLLAR TREE 6147 S HIGHWAY 97"
+    becomes "Dollar Tree". When the payee was cut short and the memo starts the same way, the memo is used.
     """
-    text = " ".join(raw.split())
+    raw = html.unescape(" ".join(raw.split()))
+    memo = html.unescape(" ".join(memo.split()))
+    text = raw
+    if memo and len(memo) > len(raw) and memo.upper().startswith(raw[: max(8, len(raw) - 2)].upper()):
+        text = memo
     for _ in range(2):  # some banks stack two prefixes
         text = _PREFIX_RE.sub("", text)
+    for _ in range(2):  # cut before removing numbers, which mark where the address starts
+        for pat in _CUT:
+            cut = pat.sub("", text).strip(" -*.,(/&")
+            if sum(c.isalpha() for c in cut) >= 3:
+                text = cut
     for pat in _NOISE:
         text = pat.sub(" ", text)
-    text = " ".join(text.split()).strip(" -*.,")
+    text = " ".join(text.split()).strip(" -*.,(/&")
     if not text:
-        return " ".join(raw.split())
-    return text.title() if text.isupper() or text.islower() else text
+        return raw
+    return _title(text) if text.isupper() or text.islower() else text
 
 
 MATCH_ORDER = {"exact": 0, "starts with": 1, "contains": 2, "regex": 3}
@@ -127,7 +172,7 @@ def categorize(transactions: list[Transaction], rules: list[Rule]) -> None:
     ordered = sorted(rules, key=lambda r: r.specificity)
     for t in transactions:
         if not t.payee:
-            t.payee = clean_payee(t.payee_raw)
+            t.payee = clean_payee(t.payee_raw, t.memo)
         rule = next((r for r in ordered if r.matches(t)), None)
         if rule is not None:
             t.category, t.subcategory = rule.category, rule.subcategory

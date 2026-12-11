@@ -16,10 +16,31 @@ from budget_robot.models import Transaction
         ("PURCHASE AUTHORIZED ON 11/02 SHELL OIL 57444 CARD 1234", "Shell Oil"),
         ("ACME CORP PAYROLL", "Acme Corp Payroll"),
         ("Netflix.com", "Netflix.com"),
+        # Card descriptors: name, store number, then a street address cut off at 32 characters.
+        ("DOLLAR STOP 6147 S HIGHWAY 97 S", "Dollar Stop"),
+        ("SQ *KEN'S EXAMPLE BAKE338 NW 21S", "Ken's Example Bake"),
+        ("PACIFIC TEES #0644 521 VALLEY CE", "Pacific Tees"),
+        ("TST* SENOR TACO - FER1 FERRY BU", "Senor Taco"),
+        ("SQ *HAVEN BAGEL &amp; COFF6157", "Haven Bagel & Coff"),
+        ("EXAMPLE MOBILE 800-555-0100 - Svc", "Example Mobile"),  # privacy-scan: allow (fictional 555 number)
+        ("MONTHLY INSTALLMENTS (9 OF 12)", "Monthly Installments"),
+        ("EXAMPLE GAS ••6965 9180 MILL CREEK", "Example Gas"),
+        ("ROCKY/PACIFIC  - POWER BILL E", "Rocky/Pacific"),
+        ("BLUEBIRD MARKET UNIT UNIT 2-3250", "Bluebird Market"),
     ],
 )
 def test_clean_payee(raw, expected):
     assert clean_payee(raw) == expected
+
+
+def test_clean_payee_uses_the_memo_when_the_payee_was_cut_short():
+    raw = "Point Of Sale Withdrawal EXAMPLE F"
+    memo = "Point Of Sale Withdrawal EXAMPLE FOODS #16 60 NE Main St"
+    assert clean_payee(raw, memo) == "Example Foods"
+    assert clean_payee("External Deposit EXAMPLE CORP", "External Deposit EXAMPLE CORP PAYROLL - PAYROLL") == (
+        "Example Corp Payroll"
+    )
+    assert clean_payee("Credit Interest", "unrelated memo") == "Credit Interest"
 
 
 def txn(payee: str, amount: str = "-10") -> Transaction:
