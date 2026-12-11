@@ -48,7 +48,13 @@ def _assistant(settings: Settings, book):  # type: ignore[no-untyped-def]
 
     if not settings.llm_url:
         return None
-    llm = LLM(settings.llm_url, settings.llm_api_key, settings.llm_model, settings.llm_timeout_seconds)
+    llm = LLM(
+        settings.llm_url,
+        settings.llm_api_key,
+        settings.llm_model,
+        settings.llm_timeout_seconds,
+        settings.llm_max_tokens,
+    )
     search = SearxNG(settings.searxng_url) if settings.searxng_url else None
     log.info("LLM categorizing on%s", ", with web research" if search else "")
     return Assistant(

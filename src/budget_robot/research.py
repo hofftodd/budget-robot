@@ -357,6 +357,7 @@ class Assistant:
     def _ask_llm(self, todo: list[Merchant], categories: Categories, result: AssistResult) -> dict[str, Guess]:
         assert self.llm is not None
         out: dict[str, Guess] = {}
+        failures = 0
         for start in range(0, len(todo), LLM_BATCH):
             batch = todo[start : start + LLM_BATCH]
             listing = "\n".join(f"{i}. {m.payee} ({m.direction})" for i, m in enumerate(batch, start=1))
@@ -370,8 +371,12 @@ class Assistant:
                 reply = self.llm.json(_SYSTEM, user, _BATCH_SCHEMA)
             except LLMError as e:
                 result.errors.append(str(e))
-                log.warning("LLM categorizing failed: %s", e)
-                break
+                log.warning("LLM categorizing failed for merchants %d-%d: %s", start + 1, start + len(batch), e)
+                failures += 1
+                if failures >= 2 or "unreachable" in str(e):
+                    break  # the server is down or struggling; try again next poll
+                continue  # one bad batch shouldn't hold up the rest
+            failures = 0
             raw = reply.get("answers")
             answers: list[Any] = raw if isinstance(raw, list) else []
             by_n: dict[int, dict[str, Any]] = {}

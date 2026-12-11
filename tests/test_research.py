@@ -230,3 +230,51 @@ def test_pipeline_runs_the_assistant_every_poll():
     result = Pipeline(drive, book, folders, assistant=assistant).run_once()  # New/ is empty
     assert result.assist is not None and result.assist.applied_by_llm == 1
     assert "LLM categorized 1" in result.summary and result.changed
+
+
+def test_llm_client_gives_a_cut_off_reply_more_room(monkeypatch):
+    from budget_robot import llm as llm_mod
+
+    budgets = []
+
+    class Resp:
+        def __init__(self, body):
+            self.body = body
+
+        def read(self):
+            return self.body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout):
+        body = json.loads(req.data)
+        budgets.append(body["max_tokens"])
+        if body["max_tokens"] < 2000:  # a thinking model spends it all reasoning
+            return Resp(json.dumps({"choices": [{"message": {"content": ""}, "finish_reason": "length"}]}).encode())
+        return Resp(json.dumps({"choices": [{"message": {"content": '{"x": 1}'}, "finish_reason": "stop"}]}).encode())
+
+    monkeypatch.setattr(llm_mod.urllib.request, "urlopen", fake_urlopen)
+    assert llm_mod.LLM("http://llm.invalid/v1", max_tokens=1200).json("s", "u", {}) == {"x": 1}
+    assert budgets == [1200, 2400]
+
+
+def test_one_bad_batch_doesnt_hold_up_the_rest():
+    payees = [(f"Shop {chr(65 + i)}{chr(65 + i)}", -5) for i in range(12)] + [("Kroger", -50)]
+    _store, book = make_book(payees)
+    llm = FakeLLM({"Kroger": ("Food", "Groceries", 0.9)}, {})
+    real = llm.json
+    calls = {"n": 0}
+
+    def flaky(system, user, schema):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise LLMError("LLM didn't return JSON")
+        return real(system, user, schema)
+
+    llm.json = flaky
+    result = Assistant(book, llm, None).run()
+    assert len(result.errors) == 1 and result.applied_by_llm == 1  # Kroger was in the second batch

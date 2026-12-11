@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = ""  # the model that categorizes; empty = the server's default
     llm_timeout_seconds: float = 120.0
+    llm_max_tokens: int = 4000  # room for thinking models to reason before answering
     llm_confidence: float = 0.75  # below this, the model's category isn't applied and the merchant is researched
     llm_per_poll: int = 200  # merchants asked about per poll, so a big backfill is spread over a few polls
 

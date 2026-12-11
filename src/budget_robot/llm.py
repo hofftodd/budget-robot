@@ -17,8 +17,11 @@ class LLMError(Exception):
 
 
 class LLM:
-    def __init__(self, base_url: str, api_key: str = "", model: str = "", timeout: float = 120.0) -> None:
+    def __init__(
+        self, base_url: str, api_key: str = "", model: str = "", timeout: float = 120.0, max_tokens: int = 4000
+    ) -> None:
         self.base_url = base_url.rstrip("/")
+        self.max_tokens = max_tokens
         self.api_key = api_key
         self.model = model or "default"
         self.timeout = timeout
@@ -41,10 +44,20 @@ class LLM:
             raise LLMError(f"LLM server unreachable: {e}") from e
 
     def json(self, system: str, user: str, schema: dict[str, Any]) -> dict[str, Any]:
-        """Ask for an answer matching a JSON schema. Retries once, with the error, if the reply isn't valid JSON."""
+        """Ask for an answer matching a JSON schema. Retries once if the reply isn't valid JSON.
+
+        Thinking models spend part of max_tokens reasoning; if a reply is cut off before the answer, the retry gets
+        twice the budget.
+        """
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        max_tokens = self.max_tokens
         for attempt in range(2):
-            body: dict[str, Any] = {"model": self.model, "messages": messages, "temperature": 0, "max_tokens": 1200}
+            body: dict[str, Any] = {
+                "model": self.model,
+                "messages": messages,
+                "temperature": 0,
+                "max_tokens": max_tokens,
+            }
             if self._schema_ok:
                 body["response_format"] = {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}}
             try:
@@ -54,10 +67,15 @@ class LLM:
                     self._schema_ok = False  # server doesn't support structured output: ask in words instead
                     continue
                 raise
-            text = str(reply.get("choices", [{}])[0].get("message", {}).get("content") or "")
+            choice = (reply.get("choices") or [{}])[0]
+            text = str(choice.get("message", {}).get("content") or "")
             parsed = parse_json(text)
             if isinstance(parsed, dict):
                 return parsed
+            if choice.get("finish_reason") == "length":
+                log.debug("LLM reply cut off at %d tokens (attempt %d)", max_tokens, attempt + 1)
+                max_tokens *= 2
+                continue
             messages += [
                 {"role": "assistant", "content": text},
                 {"role": "user", "content": "That wasn't a single JSON object. Reply with only the JSON object."},
