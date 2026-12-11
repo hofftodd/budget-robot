@@ -303,6 +303,9 @@ def test_budget_formulas_use_dates_and_are_refreshed():
     assert book.refresh_budget_formulas() > 0
     this_month = rows(store, schema.BUDGET)[0]["this_month"]
     assert "Transactions!$B:$B" in this_month and "Transactions!$C:$C" not in this_month
+    uncategorized = next(r for r in rows(store, schema.BUDGET) if r["category"] == "Uncategorized")
+    assert '$G:$G,"",' in uncategorized["this_month"] and '$G:$G,"",' in uncategorized["avg_12_months"]
+    assert '"",' not in this_month
 
 
 def test_retry_research_clears_only_unanswered_rows():

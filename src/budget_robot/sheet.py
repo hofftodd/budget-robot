@@ -399,7 +399,7 @@ class Book:
                         parents.append(c)
                 rows = []
                 for i, c in enumerate(parents, start=2):
-                    formulas = {k: Formula(v) for k, v in schema.budget_formulas(i).items()}
+                    formulas = {k: Formula(v) for k, v in schema.budget_formulas(i, c).items()}
                     national = schema.BENCHMARKS.get(c)
                     rows.append(
                         {
@@ -446,7 +446,12 @@ class Book:
         updates: list[tuple[int, Row]] = []
         for r in self.store.read(schema.BUDGET):
             if r.get("category").strip():
-                updates.append((r.row, {k: Formula(v) for k, v in schema.budget_formulas(r.row).items()}))
+                updates.append(
+                    (
+                        r.row,
+                        {k: Formula(v) for k, v in schema.budget_formulas(r.row, r.get("category").strip()).items()},
+                    )
+                )
         self.store.update(schema.BUDGET, updates)
         return len(updates)
 

@@ -267,8 +267,14 @@ def col_letter(index: int) -> str:
     return letters
 
 
-def budget_formulas(row: int) -> dict[str, str]:
-    """Formulas for one Budget row. Spending is negative in Transactions, so it's flipped to show as positive."""
+UNCATEGORIZED = "Uncategorized"
+
+
+def budget_formulas(row: int, category_name: str = "") -> dict[str, str]:
+    """Formulas for one Budget row. Spending is negative in Transactions, so it's flipped to show as positive.
+
+    The Uncategorized row also counts money out that has no category yet, so the Budget tab shows all spending.
+    """
     t = TABS[TRANSACTIONS]
     b = TABS[BUDGET]
 
@@ -284,17 +290,23 @@ def budget_formulas(row: int) -> dict[str, str]:
     avg_letter = col_letter(b.index("avg_12_months"))
     avg_col = f"${avg_letter}$2:${avg_letter}"
 
-    def between(start: str, end: str) -> str:
+    blank_too = category_name == UNCATEGORIZED
+
+    def spent(start: str, end: str) -> str:
         # By date range, not the month column, so it works however Sheets displays that column.
-        return f'=-SUMIFS({amount},{category},$A{row},{date},">="&{start},{date},"<"&{end})'
+        dates = f'{date},">="&{start},{date},"<"&{end}'
+        total = f"-SUMIFS({amount},{category},$A{row},{dates})"
+        if blank_too:
+            total += f'-SUMIFS({amount},{category},"",{amount},"<0",{dates})'
+        return total
 
     return {
-        "this_month": between(first_of_month, f"EDATE({first_of_month},1)"),
-        "last_month": between(f"EDATE({first_of_month},-1)", first_of_month),
+        "this_month": "=" + spent(first_of_month, f"EDATE({first_of_month},1)"),
+        "last_month": "=" + spent(f"EDATE({first_of_month},-1)", first_of_month),
         # The last 12 full months, divided by the months that have any data, so a partial backfill still averages.
         "avg_12_months": (
-            f'=IFERROR(-SUMIFS({amount},{category},$A{row},{date},">="&EDATE({first_of_month},-12),'
-            f'{date},"<"&{first_of_month})/MAX(1,MIN(12,DATEDIF(MIN({date}),{first_of_month},"M"))),0)'
+            f"=IFERROR(({spent(f'EDATE({first_of_month},-12)', first_of_month)})"
+            f'/MAX(1,MIN(12,DATEDIF(MIN({date}),{first_of_month},"M"))),0)'
         ),
         "suggested_target": f'=IF({bcell("avg_12_months")}<=0,"",CEILING({bcell("avg_12_months")},10))',
         "remaining_this_month": (
