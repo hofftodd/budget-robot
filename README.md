@@ -39,7 +39,8 @@ Full account numbers are never stored: only the last 4 digits.
 | Imports | What happened to each file. |
 | Profiles | Spreadsheet layouts. Set `account` for a bank export that has no account column, and `negate` to `TRUE` for exports that show money out as positive. |
 
-The worker finds columns by their header names, so you can add your own columns at the right.
+The worker finds columns by their header names (ignoring case, spaces and underscores, so `monthly_target` below is
+the **Monthly target** column), so you can add your own columns at the right or reorder them.
 
 **How it looks.** Each time it starts and after each import, the worker styles its tabs: colored headers and tabs,
 alternating rows, money, date and percent formats, and dropdowns for category, subcategory (from the Categories

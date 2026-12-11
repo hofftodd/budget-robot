@@ -38,6 +38,9 @@ def _connect(settings: Settings, create_sheet: bool = False):  # type: ignore[no
     if added:
         log.info("Added tabs: %s", ", ".join(added))
         _drop_default_tab(sheets_api, sheet_id)
+    relabeled = book.relabel_headers()
+    if relabeled:
+        log.info("Renamed headers to plain text in: %s", ", ".join(relabeled))
     book.refresh_budget_formulas()
     book.restyle()
     redacted = book.redact_numbers()

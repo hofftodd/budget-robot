@@ -173,3 +173,18 @@ def test_subscriptions_refresh_after_import(env):
     pipeline.run_once()
     subs = rows(store, schema.SUBSCRIPTIONS)
     assert [(s["payee"], s["cadence"]) for s in subs] == [("Streamflix.Com", "monthly")]
+
+
+def test_headers_read_as_plain_text_and_old_ones_are_renamed():
+    store = MemorySheetStore()
+    book = Book(store)
+    book.ensure_template()
+    assert store.header_cells(schema.BUDGET)[:3] == ["Category", "Monthly target", "This month"]
+    assert "_" not in "".join(c for t in schema.TAB_ORDER for c in store.header_cells(t))
+    assert store.headers(schema.BUDGET)[1] == "monthly_target"
+
+    # A Sheet from an earlier version, with one column of your own.
+    store.set_header_cells(schema.RULES, [*schema.TABS[schema.RULES], "my notes"])
+    assert book.relabel_headers() == [schema.RULES]
+    assert store.header_cells(schema.RULES)[-2:] == ["Notes", "my notes"]
+    assert book.relabel_headers() == []

@@ -73,8 +73,8 @@ def test_format_tabs_sends_one_batch():
 
     class Values:
         def get(self, **kw):
-            tab = kw["range"].strip("'")
-            return Call("get", kw, {"values": [schema.TABS[tab]]})
+            tab = kw["range"].split("!")[0].strip("'")
+            return Call("get", kw, {"values": [[schema.label(h) for h in schema.TABS[tab]]]})
 
     class Sheets:
         def values(self):

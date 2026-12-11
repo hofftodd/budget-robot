@@ -204,6 +204,59 @@ BENCHMARKS: dict[str, tuple[int, float]] = {
 }
 
 
+# What the header row shows. The worker works with the keys above; headers are matched back to keys ignoring case,
+# spaces and underscores, so "Monthly target" and "monthly_target" both work. Anything not listed is the key with
+# spaces and a capital first letter.
+LABELS: dict[str, str] = {
+    "id": "ID",
+    "payee_raw": "Bank text",
+    "ai_category": "AI category",
+    "transfer_id": "Transfer ID",
+    "rule_id": "Rule ID",
+    "file_id": "File ID",
+    "md5": "MD5",
+    "last4": "Last 4",
+    "avg_12_months": "12-month average",
+    "national_avg_monthly": "National avg / month",
+    "remaining_this_month": "Left this month",
+    "imported_at": "Imported",
+    "updated_at": "Updated",
+    "searched_at": "Searched",
+    "balance_date": "Balance as of",
+    "min_amount": "Min amount",
+    "max_amount": "Max amount",
+    "suggested_category": "Suggested category",
+    "suggested_subcategory": "Suggested subcategory",
+    "transactions": "Transactions",
+    "rows_added": "Rows added",
+}
+
+
+def label(key: str) -> str:
+    """The header text for a column key."""
+    if key in LABELS:
+        return LABELS[key]
+    text = key.replace("_", " ")
+    return text[:1].upper() + text[1:]
+
+
+def _squash(text: str) -> str:
+    return "".join(ch for ch in text.lower() if ch.isalnum())
+
+
+_BY_SQUASHED: dict[str, str] = {}
+for _cols in TABS.values():
+    for _k in _cols:
+        _BY_SQUASHED.setdefault(_squash(_k), _k)
+        _BY_SQUASHED.setdefault(_squash(label(_k)), _k)
+
+
+def key_of(header: str) -> str:
+    """The column key for a header cell: a label, the key itself, or (for your own columns) the text as it is."""
+    text = str(header).strip()
+    return _BY_SQUASHED.get(_squash(text), text) if text else text
+
+
 def col_letter(index: int) -> str:
     """0 -> A, 25 -> Z, 26 -> AA."""
     letters = ""

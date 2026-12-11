@@ -8,6 +8,7 @@ Python 3.12 + uv. The worker runs in Docker (see compose.yaml).
   ("Example Bank"); card numbers in them must fail the Luhn check. `scripts/privacy_scan.py` enforces this in the
   pre-commit hook and in CI.
 - Tests use `MemoryDrive` and `MemorySheetStore`; never call Google APIs in tests.
-- The Sheet is the source of truth. Find columns by header name (schema.py), never by position. Text written to the
+- The Sheet is the source of truth. Find columns by header name (schema.py), never by position; header rows show `schema.label(key)` and are
+  matched back with `schema.key_of`. Text written to the
   Sheet goes through `sheet.cell_value`, which stops payee text from becoming a formula.
 - Never store or log full account numbers: `models.mask_account` keeps the last 4.

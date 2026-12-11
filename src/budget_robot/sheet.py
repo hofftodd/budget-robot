@@ -44,6 +44,11 @@ class Record:
 class SheetStore(Protocol):
     def tab_names(self) -> list[str]: ...
     def add_tab(self, name: str, headers: list[str]) -> None: ...
+    def header_cells(self, tab: str) -> list[str]:
+        """The header row exactly as it reads in the Sheet."""
+        ...
+
+    def set_header_cells(self, tab: str, cells: list[str]) -> None: ...
     def read(self, tab: str) -> list[Record]: ...
     def append(self, tab: str, rows: list[Row]) -> int:
         """Append rows; return the Sheet row number of the first one."""
@@ -86,10 +91,16 @@ class MemorySheetStore:
         return list(self.tabs)
 
     def add_tab(self, name: str, headers: list[str]) -> None:
-        self.tabs[name] = [list(headers)]
+        self.tabs[name] = [[schema.label(h) for h in headers]]
+
+    def header_cells(self, tab: str) -> list[str]:
+        return [str(h) for h in self.tabs[tab][0]]
+
+    def set_header_cells(self, tab: str, cells: list[str]) -> None:
+        self.tabs[tab][0] = list(cells)
 
     def headers(self, tab: str) -> list[str]:
-        return [str(h) for h in self.tabs[tab][0]]
+        return [schema.key_of(h) for h in self.tabs[tab][0]]
 
     def read(self, tab: str) -> list[Record]:
         rows = self.tabs[tab]
@@ -153,7 +164,10 @@ class GoogleSheetStore:
         ).execute()
         sheet_id = reply["replies"][0]["addSheet"]["properties"]["sheetId"]
         self.api.values().update(
-            spreadsheetId=self.id, range=f"'{name}'!A1", valueInputOption="RAW", body={"values": [headers]}
+            spreadsheetId=self.id,
+            range=f"'{name}'!A1",
+            valueInputOption="RAW",
+            body={"values": [[schema.label(h) for h in headers]]},
         ).execute()
         requests: list[dict[str, Any]] = [
             {
@@ -270,15 +284,25 @@ class GoogleSheetStore:
 
     def headers(self, tab: str) -> list[str]:
         if tab not in self._headers:
-            values = self._read_values(tab)
-            self._headers[tab] = [str(h).strip() for h in values[0]] if values else []
+            self._headers[tab] = [schema.key_of(h) for h in self.header_cells(tab)]
         return self._headers[tab]
+
+    def header_cells(self, tab: str) -> list[str]:
+        result = self.api.values().get(spreadsheetId=self.id, range=f"'{tab}'!1:1").execute()
+        values = result.get("values", [])
+        return [str(h).strip() for h in values[0]] if values else []
+
+    def set_header_cells(self, tab: str, cells: list[str]) -> None:
+        self.api.values().update(
+            spreadsheetId=self.id, range=f"'{tab}'!A1", valueInputOption="RAW", body={"values": [cells]}
+        ).execute()
+        self._headers[tab] = [schema.key_of(h) for h in cells]
 
     def read(self, tab: str) -> list[Record]:
         values = self._read_values(tab)
         if not values:
             return []
-        headers = [str(h).strip() for h in values[0]]
+        headers = [schema.key_of(h) for h in values[0]]
         self._headers[tab] = headers
         out = []
         for i, row in enumerate(values[1:], start=2):
@@ -384,6 +408,24 @@ class Book:
                     )
                 self.store.append(tab, rows)
         return added
+
+    def relabel_headers(self) -> list[str]:
+        """Show plain-text names in header rows written by earlier versions (monthly_target -> Monthly target).
+
+        Your own columns are left as they are. Returns the tabs changed.
+        """
+        changed = []
+        existing = set(self.store.tab_names())
+        for tab, keys in schema.TABS.items():
+            if tab not in existing:
+                continue
+            cells = self.store.header_cells(tab)
+            known = set(keys)
+            wanted = [schema.label(schema.key_of(c)) if schema.key_of(c) in known else c for c in cells]
+            if wanted != cells:
+                self.store.set_header_cells(tab, wanted)
+                changed.append(tab)
+        return changed
 
     def restyle(self) -> None:
         """Re-apply colors, formats and dropdowns, if the store supports it (the Google one does)."""
