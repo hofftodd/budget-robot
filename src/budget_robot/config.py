@@ -31,6 +31,13 @@ class Settings(BaseSettings):
     llm_confidence: float = 0.75  # below this, the model's category isn't applied and the merchant is researched
     llm_per_poll: int = 200  # merchants asked about per poll, so a big backfill is spread over a few polls
 
+    # PDFs (statements, bills, pay stubs) are read by the LLM too. Long answers, so more room and time.
+    llm_pdf_model: str = ""  # empty = llm_model
+    llm_retry_model: str = ""  # a stronger model to ask again when an answer fails its check; empty = the same one
+    llm_pdf_max_tokens: int = 16000
+    llm_pdf_timeout_seconds: float = 600.0
+    pdf_chunk_chars: int = 12000  # a long statement is read this many characters of text at a time
+
     # Web research for merchants the model can't place: a self-hosted SearxNG. Empty = no research.
     searxng_url: str = ""  # e.g. http://searxng:8080 (the Compose service of that name)
     research_per_poll: int = 20

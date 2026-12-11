@@ -21,7 +21,9 @@ How it's built and why: [ARCHITECTURE.md](ARCHITECTURE.md).
   so they aren't counted as spending.
 - Keeps each account's latest balance in **Accounts**, and records every file in **Imports**.
 - Files the statement into `Processed/<year>/`, or `Failed/` with the reason in the file's Drive description.
-- PDFs wait in `New/` until Phase 3.
+- Reads **PDFs** with your LLM server (see [PDFs](#pdfs) below): bank and card statements become transactions,
+  bills go to the **Bills** tab and pay stubs to **Paystubs**, each matched to its payment or deposit. Without an
+  LLM server, PDFs wait in `New/`.
 
 Full account numbers are never stored: only the last 4 digits.
 
@@ -32,6 +34,8 @@ Full account numbers are never stored: only the last 4 digits.
 | Transactions | One row per transaction. Edit `category`, `subcategory` and `notes` freely. Set `status` to `reviewed` once you've checked a row. |
 | Budget | One row per spending category: your `monthly_target`, this month and last month, your 12-month average and a `suggested_target` from it, what's left this month, your share of total spending, and the national average for comparison. |
 | Subscriptions | Every charge that repeats on a schedule (weekly to yearly), rebuilt after each import: typical and latest amount, yearly cost, next expected charge, and flags for *new*, *price increase*, *missed* and *free trial converted*. Fill in `decision` (keep, cancel, review) and `notes`; they're kept when the tab is rebuilt. |
+| Bills | One row per bill read from a PDF: provider, bill and due dates, amount due, usage, category. `status` turns from `unpaid` to `paid` when the payment shows up in Transactions (the exact amount, around the due date), with the date it was paid. Unpaid bills past their due date are highlighted. |
+| Paystubs | One row per pay stub: gross, taxes, deductions, net, year-to-date, and each line in `details`. `status` turns to `deposited` when the net pay arrives. |
 | Research | Suggestions for merchants no rule covers, from your LLM or a web search: suggested category, reason, sources. Type `accept` (edit the category first if you like) to save a rule and fill in those transactions, or `reject`. Used once an LLM server is set. |
 | Categories | Your categories. Add, rename or remove rows. |
 | Rules | `pattern` + `match_type` (`exact`, `starts with`, `contains`, `regex`) → `category`. Optional `min_amount`/`max_amount` (the amount's size) and `account`. The most specific rule wins. |
@@ -139,6 +143,35 @@ BUDGET_ROBOT_SEARXNG_URL=http://searxng:8080
 SEARXNG_SECRET=<output of: openssl rand -hex 32>
 ```
 
+### PDFs
+
+With an LLM server set, PDFs in `New/` are read too. The worker takes the text of each page (scanned pages go
+through OCR first), asks the model what the document is, then asks for its numbers against a strict JSON schema:
+
+- **Bank and card statements** become transactions, like an OFX file. The opening balance plus the transactions
+  must equal the closing balance, or the model is asked once more with the difference, and the file goes to
+  `Failed/` if it still doesn't add up. A PDF statement of an account you also import as OFX or CSV is recognised
+  by its last 4 digits, and transactions already there (same amount, within 2 days) are skipped, whichever came
+  first.
+- **Bills** (utilities, phone, internet, insurance) go to the **Bills** tab. When the payment is found, the bill is
+  marked `paid`; if the payment's payee names the provider and has no category yet, it gets the bill's category and
+  an exact rule (created by `bill`) so later payments are categorized without the bill.
+- **Pay stubs** go to the **Paystubs** tab once gross minus taxes and deductions equals net. The deposit is marked
+  `Income / Paycheck`.
+- **Investment statements** update the account's balance in **Accounts**. Holdings come in Phase 4.
+- Anything else (tax forms, receipts, letters) goes to `Failed/` with the reason.
+
+If the LLM server is down, a PDF waits in `New/` and is tried at the next poll, three times before it goes to
+`Failed/`. Password-protected PDFs need an unlocked copy. Long statements are read a few pages at a time. Answers
+are long, so PDFs get their own limits:
+
+```bash
+#BUDGET_ROBOT_LLM_PDF_MODEL=             # empty = BUDGET_ROBOT_LLM_MODEL
+#BUDGET_ROBOT_LLM_RETRY_MODEL=           # a stronger model for the second try
+#BUDGET_ROBOT_LLM_PDF_MAX_TOKENS=16000
+#BUDGET_ROBOT_LLM_PDF_TIMEOUT_SECONDS=600
+```
+
 and start with the `research` profile: `docker compose --profile research up -d`.
 
 Share the **Budget Robot** folder and the **Budget Robot** Sheet with anyone else in the household as Editor. They
@@ -179,7 +212,9 @@ Tests run against in-memory stand-ins for Drive and the Sheet, with fake stateme
 src/budget_robot/
   cli.py          auth, init, run-once, serve, healthcheck
   pipeline.py     one pass over New/
-  parsers/        ofx.py (OFX/QFX/QBO), tabular.py (CSV/XLSX/XLS + profiles)
+  parsers/        ofx.py (OFX/QFX/QBO), tabular.py (CSV/XLSX/XLS + profiles), pdf.py (text and OCR)
+  documents.py    reading PDFs with the LLM, and the checks their numbers must pass
+  match.py        bills to payments, pay stubs to deposits
   categorize.py   payee clean-up and rules
   transfers.py    pairing transfers between your accounts
   recurring.py    subscriptions and other recurring charges
@@ -197,7 +232,7 @@ src/budget_robot/
 1. **Statements to Sheet** (done): the importers, rules, transfers, budget tab and privacy scan described above.
 2. **Local LLM** (in progress): your LLM server categorizes what rules don't cover, with web research for merchants
    it doesn't recognise (done); next, your corrections become rules and it proposes profiles for new layouts.
-3. **PDFs**: utility bills and pay stubs, OCR for scans, balance checks.
+3. **PDFs** (done): statements, bills and pay stubs, OCR for scans, balance checks, matching to payments.
 4. **Investments and reporting**: holdings, net worth, dashboard charts and monthly summary Docs.
 
 Possible later: connecting accounts through an aggregator such as Plaid. See [ARCHITECTURE.md](ARCHITECTURE.md).

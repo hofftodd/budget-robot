@@ -82,6 +82,7 @@ class Statement:
     start: dt.date | None = None
     end: dt.date | None = None
     notes: list[str] = field(default_factory=list)
+    from_pdf: bool = False  # read by the LLM: matched against other sources by date and amount (see pipeline)
 
 
 def assign_ids(transactions: list[Transaction]) -> None:

@@ -17,6 +17,7 @@ from typing import Any, Protocol
 
 from budget_robot import schema
 from budget_robot.categorize import STATUS_REVIEW, STATUS_REVIEWED, Rule, clean_payee, to_decimal
+from budget_robot.documents import BILL_NOTHING_DUE, BILL_UNPAID, STUB_WAITING, Bill, Paystub
 from budget_robot.models import Account, Transaction, mask_numbers
 from budget_robot.parsers.tabular import Profile
 from budget_robot.recurring import Recurring
@@ -195,9 +196,18 @@ class GoogleSheetStore:
             "typical_amount",
             "latest_amount",
             "yearly_cost",
+            "amount_due",
+            "gross",
+            "taxes",
+            "deductions",
+            "net",
+            "ytd_gross",
+            "ytd_net",
         }
+        dates = {"date", "balance_date", "first_charge", "last_charge", "next_expected", "bill_date", "due_date"}
+        dates |= {"paid_on", "pay_date", "deposited_on", "period_start", "period_end"}
         for j, col in enumerate(headers):
-            if col in ("date", "balance_date", "first_charge", "last_charge", "next_expected"):
+            if col in dates:
                 fmt = {"type": "DATE", "pattern": "yyyy-mm-dd"}
             elif col.endswith("_share"):
                 fmt = {"type": "PERCENT", "pattern": "0.0%"}
@@ -624,6 +634,58 @@ class Book:
             ],
         )
 
+    def document_keys(self) -> set[str]:
+        """Keys of the bills and pay stubs already in the Sheet."""
+        return {r.get("key") for tab in (schema.BILLS, schema.PAYSTUBS) for r in self.store.read(tab) if r.get("key")}
+
+    def add_bill(self, bill: Bill, source_file: str, now: dt.datetime) -> None:
+        status = BILL_UNPAID if bill.amount_due > 0 else BILL_NOTHING_DUE
+        self.store.append(
+            schema.BILLS,
+            [
+                {
+                    "provider": bill.provider,
+                    "bill_date": bill.bill_date,
+                    "due_date": bill.due_date,
+                    "amount_due": bill.amount_due,
+                    "status": status,
+                    "category": bill.category,
+                    "subcategory": bill.subcategory,
+                    "usage": bill.usage,
+                    "period_start": bill.period_start,
+                    "period_end": bill.period_end,
+                    "last4": bill.last4,
+                    "source_file": source_file,
+                    "imported_at": now,
+                    "key": bill.key,
+                }
+            ],
+        )
+
+    def add_paystub(self, stub: Paystub, source_file: str, now: dt.datetime) -> None:
+        self.store.append(
+            schema.PAYSTUBS,
+            [
+                {
+                    "employer": stub.employer,
+                    "pay_date": stub.pay_date,
+                    "gross": stub.gross,
+                    "taxes": stub.tax_total,
+                    "deductions": stub.deduction_total,
+                    "net": stub.net,
+                    "status": STUB_WAITING,
+                    "ytd_gross": stub.ytd_gross,
+                    "ytd_net": stub.ytd_net,
+                    "details": stub.details,
+                    "period_start": stub.period_start,
+                    "period_end": stub.period_end,
+                    "source_file": source_file,
+                    "imported_at": now,
+                    "key": stub.key,
+                }
+            ],
+        )
+
     def add_profile(self, p: Profile, negate_unknown: bool = False) -> None:
         """Save a layout. With negate_unknown, negate is left blank for you to fill in."""
         self.store.append(
@@ -700,6 +762,7 @@ class Book:
         balance_date: dt.date | None,
         now: dt.datetime,
         known: dict[str, Record],
+        source: str = "statements",
     ) -> None:
         rec = known.get(account.key)
         if rec is None:
@@ -710,7 +773,7 @@ class Book:
                 "last4": account.last4,
                 "balance": balance,
                 "balance_date": balance_date,
-                "source": "statements",
+                "source": source,
                 "updated_at": now,
                 "key": account.key,
             }

@@ -9,9 +9,12 @@ from dataclasses import dataclass, field
 
 from budget_robot import parsers
 from budget_robot.categorize import STATUS_REVIEWED, Rule, categorize, clean_payee, to_decimal
+from budget_robot.documents import Document, DocumentReader
 from budget_robot.drive import Drive, DriveFile, Folders
-from budget_robot.models import Statement, Transaction, assign_ids, mask_numbers
-from budget_robot.parsers import ParseError, ofx, tabular
+from budget_robot.llm import LLMError
+from budget_robot.match import MatchResult, match_documents
+from budget_robot.models import Account, Statement, Transaction, assign_ids, mask_numbers
+from budget_robot.parsers import ParseError, ofx, pdf, tabular
 from budget_robot.recurring import find_recurring
 from budget_robot.research import Assistant, AssistResult
 from budget_robot.sheet import Book, Record, parse_sheet_date
@@ -20,12 +23,18 @@ from budget_robot.transfers import Candidate, pair_transfers
 log = logging.getLogger(__name__)
 
 TRANSFER_LOOKBACK_DAYS = 10
+# A PDF statement and an OFX or CSV export of the same account have no shared transaction id, so rows are matched
+# by account, amount and a date this close.
+CROSS_SOURCE_DAYS = 2
+# A PDF the LLM can't answer for (server down, no JSON) waits in New/; after this many polls it goes to Failed/.
+PDF_LLM_TRIES = 3
+PDF_SOURCE = "pdf"  # the Accounts tab's source for an account first seen in a PDF
 
 
 @dataclass
 class FileResult:
     name: str
-    status: str  # imported, duplicate file, failed, waiting
+    status: str  # imported, duplicate file, failed, waiting (left in New/ for the next poll)
     rows_added: int = 0
     duplicates: int = 0
     message: str = ""
@@ -35,6 +44,7 @@ class FileResult:
 class RunResult:
     files: list[FileResult] = field(default_factory=list)
     assist: AssistResult | None = None
+    matched: MatchResult | None = None
 
     @property
     def summary(self) -> str:
@@ -44,6 +54,12 @@ class RunResult:
             added = sum(f.rows_added for f in self.files)
             failed = sum(f.status == "failed" for f in self.files)
             text = f"{len(self.files)} file(s), {added} transaction(s) added, {failed} failed"
+            waiting = sum(f.status == "waiting" for f in self.files)
+            if waiting:
+                text += f", {waiting} waiting for the LLM"
+        m = self.matched
+        if m is not None and (m.bills or m.paystubs):
+            text += f"; matched {m.bills} bill(s) and {m.paystubs} pay stub(s) to transactions"
         a = self.assist
         if a is not None and (a.applied_by_llm or a.queued or a.accepted or a.errors):
             text += (
@@ -94,13 +110,18 @@ class Pipeline:
         folders: Folders,
         now: Callable[[], dt.datetime] = _now,
         assistant: Assistant | None = None,
+        reader: DocumentReader | None = None,
+        ocr: pdf.Ocr | None = pdf.ocr_pdf,
     ) -> None:
         self.drive = drive
         self.book = book
         self.folders = folders
         self.now = now
         self.assistant = assistant
+        self.reader = reader
+        self.ocr = ocr
         self._waiting_noted: set[str] = set()
+        self._llm_tries: dict[str, int] = {}
 
     def run_once(self) -> RunResult:
         result = self._import_new()
@@ -134,8 +155,12 @@ class Pipeline:
             if fr is not None:
                 result.files.append(fr)
                 log.info("%s: %s %s", f.name, fr.status, fr.message)
-        if any(fr.rows_added for fr in result.files):
+        if any(fr.status == "imported" for fr in result.files):
+            # A bill can arrive before or after its payment, so look again whenever anything new came in.
+            result.matched = match_documents(self.book)
+        if any(fr.rows_added for fr in result.files) or (result.matched and result.matched.categorized):
             self.refresh_subscriptions()
+        if any(fr.status == "imported" for fr in result.files):
             self.book.restyle()  # new rows get the same formats and dropdowns
         return result
 
@@ -165,13 +190,13 @@ class Pipeline:
         recent: list[Candidate],
     ) -> FileResult | None:
         kind = parsers.kind_of(f.name, f.mime_type)
-        if kind == "later":
+        if kind == "pdf" and self.reader is None:
             if f.id not in self._waiting_noted:
                 self._waiting_noted.add(f.id)
-                log.info("%s: PDF import arrives in Phase 3; leaving it in New/", f.name)
+                log.info("%s: reading PDFs needs an LLM server (BUDGET_ROBOT_LLM_URL); leaving it in New/", f.name)
             return None
         if kind == "unknown":
-            return self._fail(f, "Unsupported file type. Use OFX, QFX, QBO, CSV, XLSX, XLS (or PDF, coming soon).")
+            return self._fail(f, "Unsupported file type. Use OFX, QFX, QBO, CSV, XLSX, XLS or PDF.")
 
         now = self.now()
         year_folder = self.drive.subfolder(self.folders.processed, str(now.year))
@@ -187,10 +212,17 @@ class Pipeline:
             )
             return FileResult(f.name, "duplicate file")
 
+        document: Document | None = None
         try:
             data = self.drive.download(f)
             new_profile = None
-            if kind == "ofx":
+            if kind == "pdf":
+                document = self._read_pdf(f, data)
+                if document is None:
+                    tries = self._llm_tries.get(f.id, 0)
+                    return FileResult(f.name, "waiting", message=f"LLM unavailable (try {tries} of {PDF_LLM_TRIES})")
+                statements = document.statements
+            elif kind == "ofx":
                 statements = ofx.parse(data)
             else:
                 res = tabular.parse(
@@ -217,7 +249,12 @@ class Pipeline:
             self.book.add_profile(new_profile)
             profiles[new_profile.fingerprint] = new_profile
 
-        new_txns, duplicates, notes, account_names = self._prepare(f, statements, accounts, known_ids, now)
+        if document is not None and (document.bill is not None or document.paystub is not None):
+            return self._file_document(f, document, imported, year_folder, now)
+
+        new_txns, duplicates, notes, account_names = self._prepare(f, statements, accounts, known_ids, recent, now)
+        if document is not None and document.summary:
+            notes.append(document.summary)
         categorize(new_txns, rules)
 
         candidates = [Candidate(t) for t in new_txns]
@@ -256,12 +293,71 @@ class Pipeline:
         )
         return FileResult(f.name, "imported", len(new_txns), duplicates, message)
 
+    def _read_pdf(self, f: DriveFile, data: bytes) -> Document | None:
+        """The document, or None if the LLM couldn't answer this time. Raises ParseError when it can't be read."""
+        assert self.reader is not None
+        pages = pdf.extract_pages(data, self.ocr)
+        try:
+            document = self.reader.read(pages)
+        except LLMError as e:
+            tries = self._llm_tries.get(f.id, 0) + 1
+            self._llm_tries[f.id] = tries
+            if tries >= PDF_LLM_TRIES:
+                self._llm_tries.pop(f.id, None)
+                raise ParseError(f"The LLM couldn't read this PDF ({e}). Move it back to New/ to try again.") from e
+            log.warning("%s: %s; leaving it in New/ for the next poll", f.name, e)
+            return None
+        self._llm_tries.pop(f.id, None)
+        return document
+
+    def _file_document(
+        self, f: DriveFile, document: Document, imported: set[str], year_folder: str, now: dt.datetime
+    ) -> FileResult:
+        """Add a bill or pay stub to its tab (unless it's there already), log it and file the PDF away."""
+        key = document.bill.key if document.bill is not None else document.paystub.key  # type: ignore[union-attr]
+        source = f.link or f.name
+        if key in self.book.document_keys():
+            status, message = "imported", "Already in the Sheet; nothing added. " + document.summary
+        elif document.bill is not None:
+            self.book.add_bill(document.bill, source, now)
+            status, message = "imported", document.summary
+        else:
+            assert document.paystub is not None
+            self.book.add_paystub(document.paystub, source, now)
+            status, message = "imported", document.summary
+        self.book.log_import(now=now, file_name=f.name, status=status, message=message, file_id=f.id, md5=f.md5)
+        imported.add(f.md5)
+        self.drive.move(f, self.folders.new, year_folder, note=f"Imported {now:%Y-%m-%d %H:%M}: {message}")
+        return FileResult(f.name, status, message=message)
+
+    @staticmethod
+    def _same_account(account: Account, from_pdf: bool, accounts: dict[str, Record]) -> Account:
+        """The LLM names the bank in its own words, so a PDF's account and an export's can differ only by that.
+
+        A PDF statement reuses the one account in the Sheet with the same last 4; an export reuses one that was
+        added from a PDF.
+        """
+        if account.key in accounts or not account.last4:
+            return account
+        same = [
+            r
+            for r in accounts.values()
+            if r.get("last4") == account.last4
+            and r.get("key").count("|") == 2
+            and (from_pdf or r.get("source") == PDF_SOURCE)
+        ]
+        if len(same) != 1:
+            return account
+        institution, type_, last4 = same[0].get("key").split("|")
+        return Account(institution=institution, type=type_, last4=last4)
+
     def _prepare(
         self,
         f: DriveFile,
         statements: list[Statement],
         accounts: dict[str, Record],
         known_ids: set[str],
+        recent: list[Candidate],
         now: dt.datetime,
     ) -> tuple[list[Transaction], int, list[str], list[str]]:
         new_txns: list[Transaction] = []
@@ -273,16 +369,26 @@ class Pipeline:
             notes.extend(st.notes)
             if not st.transactions and st.balance is None:
                 continue
+            st.account = self._same_account(st.account, st.from_pdf, accounts)
             rec = accounts.get(st.account.key)
             name = rec.get("account") if rec is not None and rec.get("account") else st.account.label
             names.append(name)
-            self.book.upsert_account(st.account, name, st.balance, st.balance_date, now, accounts)
+            source = PDF_SOURCE if st.from_pdf else "statements"
+            self.book.upsert_account(st.account, name, st.balance, st.balance_date, now, accounts, source)
             for t in st.transactions:
                 t.account = name
                 t.account_key = t.account_key or st.account.key
             assign_ids(st.transactions)
+            if st.from_pdf:
+                for t in st.transactions:
+                    t.id = "p" + t.id[1:]  # so a later OFX or CSV import knows to look for it by date and amount
+            # Rows keep the account name they were imported with, so the generated name counts too.
+            others = self._cross_source({name, st.account.label}, st.from_pdf, recent)
             for t in st.transactions:
                 if t.id in known_ids or t.id in batch_ids:
+                    duplicates += 1
+                    continue
+                if self._take_cross_source(t, others):
                     duplicates += 1
                     continue
                 batch_ids.add(t.id)
@@ -292,3 +398,20 @@ class Pipeline:
                 t.source_file = f.link or f.name
                 new_txns.append(t)
         return new_txns, duplicates, notes, names
+
+    @staticmethod
+    def _cross_source(names: set[str], from_pdf: bool, recent: list[Candidate]) -> list[Transaction]:
+        """Rows already in this account from the other kind of source: everything for a PDF, PDF rows otherwise."""
+        return [
+            c.txn
+            for c in recent
+            if c.row is not None and c.txn.account in names and (from_pdf or c.txn.id.startswith("p"))
+        ]
+
+    @staticmethod
+    def _take_cross_source(t: Transaction, others: list[Transaction]) -> bool:
+        for i, o in enumerate(others):
+            if o.amount == t.amount and abs((o.date - t.date).days) <= CROSS_SOURCE_DAYS:
+                del others[i]  # each existing row stands for one transaction
+                return True
+        return False

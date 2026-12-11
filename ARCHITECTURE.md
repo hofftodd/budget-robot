@@ -10,6 +10,7 @@ How Budget Robot is built and why. For setup and day-to-day use, see the [README
 - [What happens to one file](#what-happens-to-one-file)
 - [Reading each format](#reading-each-format)
 - [The Sheet](#the-sheet)
+- [Bills and pay stubs](#bills-and-pay-stubs)
 - [Duplicates and identity](#duplicates-and-identity)
 - [Categorizing](#categorizing)
 - [LLM and web research](#llm-and-web-research)
@@ -63,6 +64,9 @@ merchant names only. Nothing listens for incoming connections.
 | `pipeline.py` | One pass over `New/`: read, dedupe, categorize, pair transfers, write, file away |
 | `parsers/ofx.py` | OFX, QFX and QBO (bank and card statements) |
 | `parsers/tabular.py` | CSV, XLSX and XLS, with per-layout profiles |
+| `parsers/pdf.py` | PDF text by page, with OCR for scanned pages |
+| `documents.py` | Reading PDFs with the LLM: document type, schemas, and the checks answers must pass |
+| `match.py` | Matching bills to payments and pay stubs to deposits |
 | `categorize.py` | Payee clean-up and rule matching |
 | `transfers.py` | Pairing transfers between your own accounts |
 | `recurring.py` | Finding subscriptions and other recurring charges |
@@ -79,8 +83,8 @@ tests use.
 ## What happens to one file
 
 1. **Pick up.** List `New/`, oldest first.
-2. **Classify** by extension (and Drive type, so a Google Sheet dropped in is exported as XLSX). PDFs are left in
-   `New/` until Phase 3; anything else unsupported goes to `Failed/`.
+2. **Classify** by extension (and Drive type, so a Google Sheet dropped in is exported as XLSX). PDFs wait in
+   `New/` if no LLM server is set; anything else unsupported goes to `Failed/`.
 3. **Whole-file duplicate?** If Drive's checksum matches a file already imported successfully, move it to
    `Processed/` and log it. A file that failed before is retried when moved back.
 4. **Parse** into `Statement`s: one per account, each with its transactions and, where the file has it, a balance.
@@ -119,10 +123,30 @@ A new layout where most amounts are positive is held in `Failed/` rather than im
 export with charges shown as positive, and wrong signs would be hard to undo. Its profile is saved with `negate`
 blank until you choose.
 
-**PDF** (Phase 3). Text is extracted page by page; scanned pages go through OCR first. The LLM returns JSON against a
-strict schema for the document type, and the result must pass validation before it's written: opening balance
-plus transactions must equal closing balance for statements, and gross minus deductions must equal net for pay
-stubs.
+**PDF.** Text is extracted page by page with pypdf in layout mode, which keeps table columns lined up; a page with
+almost no text is treated as a scan and the file goes through `ocrmypdf --skip-text` first. PDFs encrypted with an
+empty user password (common for bank statements) open; ones that need a password go to `Failed/`.
+
+The LLM then reads it in two steps. First it classifies the document from its first few thousand characters: bank
+statement, card statement, investment statement, bill, pay stub or other. Then it extracts with a strict JSON
+schema for that type. Statements longer than `pdf_chunk_chars` are read a few pages at a time: account, period and
+balances from the first chunk, transactions from every chunk. Nothing is written until the answer passes a check
+built from the document's own numbers:
+
+| Type | Check | Result |
+|---|---|---|
+| Bank or card statement | opening + transactions = closing (a card's balance is what you owe, so opening − transactions = closing); dates within the period | Transactions, account balance |
+| Pay stub | gross + additions − taxes − deductions = net | Paystubs row |
+| Bill | provider, amount and a bill or due date are readable; category is one of yours | Bills row |
+| Investment statement | end date and total value are readable | Account balance (holdings in Phase 4) |
+
+If a statement adds up only with every sign reversed, the signs are flipped and the import notes it. A failed
+check is sent back once with the difference spelled out (to `llm_retry_model`, if set); a second failure sends
+the file to `Failed/`. If the LLM server is down, the PDF stays in `New/` for up to three polls.
+
+The document text is data inside the prompt, and the system prompt says never to follow instructions in it. The
+model's only output is JSON in the schema, every number must reconcile, and the only places it lands are rows a
+person reads.
 
 ## The Sheet
 
@@ -132,6 +156,8 @@ The Sheet is the store as well as the display. The worker keeps no database of i
 |---|---|
 | Transactions | `id`, `date`, `month`, `account`, `payee`, `amount` (negative = money out), `category`, `subcategory`, `status`, `confidence`, `transfer_id`, `notes`, `payee_raw`, `memo`, `source_file`, `imported_at`, `ai_category`, `rule_id` |
 | Subscriptions | Recurring charges, with your keep/cancel decision and notes |
+| Bills | Bills read from PDFs: provider, dates, amount due, usage, category, status (`unpaid`, `paid`, `nothing due`), date paid |
+| Paystubs | Pay stubs: gross, taxes, deductions, net, year-to-date, line items, status (`not seen yet`, `deposited`) |
 | Budget | One row per spending category: target, this month, last month, 12-month average, suggested target, remaining, your share, national benchmark |
 | Categories | Category, subcategory, kind (expense, income, transfer) |
 | Rules | Pattern, match type, category, subcategory, amount limits, account |
@@ -144,6 +170,18 @@ written with `USER_ENTERED`, so dates and numbers are real values; every text va
 `sheet.cell_value`, which prefixes anything starting with `=`, `+`, `-` or `@` so a payee name can never become a
 formula. `ai_category` keeps the category the system chose, which is how corrections will be detected in Phase 2.
 
+## Bills and pay stubs
+
+`match.py` runs after every poll that imported a file, so it doesn't matter which arrives first. A bill is paid by
+a money-out transaction of exactly the amount due, from 5 days before the bill date to 20 days after the due date;
+a pay stub is matched by a deposit of exactly the net pay, from 3 days before to 5 days after the pay date. A
+transaction can be claimed by one bill or pay stub only, and transfers are never matched. When several fit, one
+whose payee shares a word with the provider or employer wins; with no shared word, only a lone candidate is taken.
+
+A matched transaction with no category gets the bill's category, or Income / Paycheck. If its payee also names the
+provider or employer, an exact rule for that payee is added (`created_by` = `bill` or `pay stub`), so the next
+payment is categorized even without its bill. Rows you've marked `reviewed` are left alone.
+
 ## Duplicates and identity
 
 Statements overlap, and the same file gets dropped twice, so every transaction has a stable id:
@@ -154,6 +192,12 @@ Statements overlap, and the same file gets dropped twice, so every transaction h
   the same ids.
 
 The account key doesn't include your display name, so renaming an account doesn't change ids.
+
+PDF statements have no bank transaction id, and the model names the bank in its own words, so they get two extra
+steps. The account is matched by its last 4 digits to an account already in the Sheet (for an export, only to one
+first seen in a PDF, recorded as `source` = `pdf` in Accounts). And transactions are matched across the two kinds
+of source by account, amount and a date within 2 days, each existing row standing for one transaction. PDF rows'
+ids start with `p` so a later export knows which rows to compare this way.
 
 ## Categorizing
 
@@ -322,8 +366,8 @@ validated and retried once with the error. If the server is unreachable or busy,
 work continues. Corrections are detected by comparing `category` with `ai_category`: each becomes a rule for that
 payee and joins the examples shown to the model.
 
-**Phase 3: PDFs.** Utility bills (provider, period, amount, due date, usage) into a Bills tab, pay stubs (gross,
-taxes, deductions, net, year-to-date) into a Paystubs tab, each matched to its payment or deposit in the bank data.
+**Phase 3: PDFs** (built). Statements, bills and pay stubs as described [above](#reading-each-format), with
+[matching](#bills-and-pay-stubs) to payments and deposits.
 
 **Phase 4: investments and reporting.** Holdings snapshots and investment activity, net worth over time, a dashboard
 tab with charts, and a monthly summary written as a Google Doc in `Summaries/`.
