@@ -226,13 +226,18 @@ def budget_formulas(row: int) -> dict[str, str]:
     def bcell(name: str) -> str:
         return f"${col_letter(b.index(name))}{row}"
 
-    amount, category, month, date = tcol("amount"), tcol("category"), tcol("month"), tcol("date")
+    amount, category, date = tcol("amount"), tcol("category"), tcol("date")
     first_of_month = "(EOMONTH(TODAY(),-1)+1)"
     avg_letter = col_letter(b.index("avg_12_months"))
     avg_col = f"${avg_letter}$2:${avg_letter}"
+
+    def between(start: str, end: str) -> str:
+        # By date range, not the month column, so it works however Sheets displays that column.
+        return f'=-SUMIFS({amount},{category},$A{row},{date},">="&{start},{date},"<"&{end})'
+
     return {
-        "this_month": f'=-SUMIFS({amount},{category},$A{row},{month},TEXT(TODAY(),"yyyy-mm"))',
-        "last_month": f'=-SUMIFS({amount},{category},$A{row},{month},TEXT(EDATE(TODAY(),-1),"yyyy-mm"))',
+        "this_month": between(first_of_month, f"EDATE({first_of_month},1)"),
+        "last_month": between(f"EDATE({first_of_month},-1)", first_of_month),
         # The last 12 full months, divided by the months that have any data, so a partial backfill still averages.
         "avg_12_months": (
             f'=IFERROR(-SUMIFS({amount},{category},$A{row},{date},">="&EDATE({first_of_month},-12),'

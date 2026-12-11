@@ -16,7 +16,7 @@ from typing import Any, Protocol
 
 from budget_robot import schema
 from budget_robot.categorize import Rule, to_decimal
-from budget_robot.models import Account, Transaction
+from budget_robot.models import Account, Transaction, mask_numbers
 from budget_robot.parsers.tabular import Profile
 from budget_robot.recurring import Recurring
 
@@ -353,6 +353,41 @@ class Book:
                     )
                 self.store.append(tab, rows)
         return added
+
+    def refresh_budget_formulas(self) -> int:
+        """Rewrite the formula columns of existing Budget rows, so formula fixes reach Sheets made earlier."""
+        updates: list[tuple[int, Row]] = []
+        for r in self.store.read(schema.BUDGET):
+            if r.get("category").strip():
+                updates.append((r.row, {k: Formula(v) for k, v in schema.budget_formulas(r.row).items()}))
+        self.store.update(schema.BUDGET, updates)
+        return len(updates)
+
+    def redact_numbers(self) -> int:
+        """Mask long digit runs left in payee_raw and memo by earlier versions. Returns rows changed."""
+        updates: list[tuple[int, Row]] = []
+        for r in self.store.read(schema.TRANSACTIONS):
+            changed = {k: mask_numbers(r.get(k)) for k in ("payee_raw", "memo") if mask_numbers(r.get(k)) != r.get(k)}
+            if changed:
+                updates.append((r.row, dict(changed)))
+        self.store.update(schema.TRANSACTIONS, updates)
+        return len(updates)
+
+    def clear_unanswered_research(self) -> int:
+        """Remove Research rows with no suggestion, no search and no decision, so they're asked about again."""
+        records = self.store.read(schema.RESEARCH)
+        keep = [
+            r
+            for r in records
+            if r.get("suggested_category").strip() or r.get("searched_at").strip() or r.get("decision").strip()
+        ]
+        if len(keep) == len(records):
+            return 0
+        headers = schema.TABS[schema.RESEARCH]
+        self.store.clear_rows(schema.RESEARCH)
+        if keep:
+            self.store.append(schema.RESEARCH, [{h: r.get(h) for h in headers} for r in keep])
+        return len(records) - len(keep)
 
     # -- reads
 

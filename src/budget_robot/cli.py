@@ -38,6 +38,10 @@ def _connect(settings: Settings, create_sheet: bool = False):  # type: ignore[no
     if added:
         log.info("Added tabs: %s", ", ".join(added))
         _drop_default_tab(sheets_api, sheet_id)
+    book.refresh_budget_formulas()
+    redacted = book.redact_numbers()
+    if redacted:
+        log.info("Masked long numbers in %d transaction(s)", redacted)
     return Pipeline(drive, book, folders, assistant=_assistant(settings, book)), sheet_id, folders
 
 
@@ -163,6 +167,13 @@ def cmd_set_targets(settings: Settings) -> int:
     return 0
 
 
+def cmd_retry_research(settings: Settings) -> int:
+    pipeline, _, _ = _connect(settings)
+    n = pipeline.book.clear_unanswered_research()
+    print(f"Cleared {n} Research row(s) with no suggestion; they'll be asked about again at the next poll.")
+    return 0
+
+
 def cmd_subscriptions(settings: Settings) -> int:
     pipeline, _, _ = _connect(settings)
     print(f"Found {pipeline.refresh_subscriptions()} recurring charge(s); see the Subscriptions tab.")
@@ -175,6 +186,7 @@ COMMANDS = {
     "run-once": (cmd_run_once, "import what's in New/ now"),
     "serve": (cmd_serve, "keep watching New/"),
     "subscriptions": (cmd_subscriptions, "rebuild the Subscriptions tab now"),
+    "retry-research": (cmd_retry_research, "ask again about Research rows that got no suggestion"),
     "set-targets": (cmd_set_targets, "fill blank Budget targets from 12-month averages (--overwrite: all)"),
     "healthcheck": (cmd_healthcheck, "exit 0 if a poll succeeded recently"),
 }

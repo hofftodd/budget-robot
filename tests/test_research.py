@@ -278,3 +278,36 @@ def test_one_bad_batch_doesnt_hold_up_the_rest():
     llm.json = flaky
     result = Assistant(book, llm, None).run()
     assert len(result.errors) == 1 and result.applied_by_llm == 1  # Kroger was in the second batch
+
+
+def test_long_numbers_are_masked_and_old_rows_cleaned_up():
+    from budget_robot.models import mask_numbers
+
+    acct = "".join(str(d % 10) for d in range(3, 13))  # a 10-digit run, built so no number literal is committed
+    assert mask_numbers(f"{acct} Internet Transfer") == f"••{acct[-4:]} Internet Transfer"
+    assert mask_numbers("Store 1234 on 12/03") == "Store 1234 on 12/03"
+
+    store, book = make_book([("Transfer", -5)])
+    store.update(schema.TRANSACTIONS, [(2, {"payee_raw": f"{acct} Transfer", "memo": f"to {acct}"})])
+    assert book.redact_numbers() == 1
+    row = rows(store, schema.TRANSACTIONS)[0]
+    assert acct not in row["payee_raw"] + row["memo"]
+    assert book.redact_numbers() == 0
+
+
+def test_budget_formulas_use_dates_and_are_refreshed():
+    store, book = make_book([])
+    store.update(schema.BUDGET, [(2, {"this_month": "=0"})])
+    assert book.refresh_budget_formulas() > 0
+    this_month = rows(store, schema.BUDGET)[0]["this_month"]
+    assert "Transactions!$B:$B" in this_month and "Transactions!$C:$C" not in this_month
+
+
+def test_retry_research_clears_only_unanswered_rows():
+    store, book = make_book([("Mystery Co", -5), ("Example Pet Barn", -42)])
+    llm = FakeLLM({}, {"Example Pet Barn": ("Entertainment", "Pets", 0.85, "Pet store")})
+    Assistant(book, llm, FakeSearch()).run()
+    assert len(store.read(schema.RESEARCH)) == 2  # Mystery Co searched too, found nothing useful
+    store.append(schema.RESEARCH, [{"payee": "Unsure Co", "status": "waiting for you", "key": "UNSURE CO"}])
+    assert book.clear_unanswered_research() == 1
+    assert [r["key"] for r in rows(store, schema.RESEARCH)] == ["MYSTERY CO", "EXAMPLE PET BARN"]

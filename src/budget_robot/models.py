@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import re
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -12,6 +13,14 @@ def mask_account(number: str) -> str:
     """Keep only the last 4 characters of an account number, so full numbers never reach the Sheet or logs."""
     digits = "".join(ch for ch in number if ch.isalnum())
     return digits[-4:] if digits else ""
+
+
+_LONG_NUMBER = re.compile(r"\d{7,}")
+
+
+def mask_numbers(text: str) -> str:
+    """Mask any run of 7 or more digits (account and card numbers in a bank's payee or memo text) to its last 4."""
+    return _LONG_NUMBER.sub(lambda m: "••" + m.group()[-4:], text)
 
 
 @dataclass

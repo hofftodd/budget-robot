@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from budget_robot import parsers
 from budget_robot.categorize import STATUS_REVIEWED, Rule, categorize, clean_payee, to_decimal
 from budget_robot.drive import Drive, DriveFile, Folders
-from budget_robot.models import Statement, Transaction, assign_ids
+from budget_robot.models import Statement, Transaction, assign_ids, mask_numbers
 from budget_robot.parsers import ParseError, ofx, tabular
 from budget_robot.recurring import find_recurring
 from budget_robot.research import Assistant, AssistResult
@@ -286,6 +286,8 @@ class Pipeline:
                     continue
                 batch_ids.add(t.id)
                 t.payee = clean_payee(t.payee_raw)
+                # After the id is set (from the original text), so ids stay stable.
+                t.payee_raw, t.memo = mask_numbers(t.payee_raw), mask_numbers(t.memo)
                 t.source_file = f.link or f.name
                 new_txns.append(t)
         return new_txns, duplicates, notes, names

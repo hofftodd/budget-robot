@@ -141,6 +141,7 @@ can drop files into `New/` and edit categories too.
 - Drop statements into `New/`. Within 5 minutes they're in the Sheet.
 - `docker compose run --rm worker run-once` imports right away.
 - Check the **Research** tab for suggestions waiting for `accept` or `reject`.
+  `retry-research` clears rows that got no suggestion, so they're asked about again.
 - Review the **Subscriptions** tab now and then for services you no longer use (`subscriptions` rebuilds it on demand).
 - `docker ps` shows the container as unhealthy if no poll has succeeded for 30 minutes (for example, an expired
   sign-in: run `auth` again).
