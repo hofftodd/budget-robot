@@ -75,6 +75,7 @@ def _assistant(settings: Settings, book):  # type: ignore[no-untyped-def]
         min_confidence=settings.llm_confidence,
         llm_per_poll=settings.llm_per_poll,
         research_per_poll=settings.research_per_poll,
+        progress=lambda: _heartbeat(settings),
     )
 
 
@@ -161,7 +162,7 @@ def cmd_healthcheck(settings: Settings) -> int:
     except (FileNotFoundError, ValueError):
         print("no successful poll yet")
         return 1
-    print(f"last successful poll {age / 60:.1f} min ago")
+    print(f"last poll or LLM progress {age / 60:.1f} min ago")
     return 0 if age <= limit else 1
 
 

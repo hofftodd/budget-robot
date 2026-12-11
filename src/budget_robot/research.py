@@ -236,7 +236,9 @@ class Assistant:
         llm_per_poll: int = 200,
         research_per_poll: int = 20,
         now: Callable[[], dt.datetime] = lambda: dt.datetime.now().replace(microsecond=0),
+        progress: Callable[[], None] = lambda: None,
     ) -> None:
+        self.progress = progress  # called after each LLM request, so a long poll still shows it's alive
         self.book = book
         self.llm = llm
         self.search = search
@@ -376,6 +378,7 @@ class Assistant:
         failures = 0
         for start in range(0, len(todo), LLM_BATCH):
             batch = todo[start : start + LLM_BATCH]
+            self.progress()
             try:
                 out.update(self._ask_batch(batch, categories))
                 failures = 0
