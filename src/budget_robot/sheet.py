@@ -144,6 +144,10 @@ def _unquote(value: Any) -> str:
 # ------------------------------------------------------------------------------------------------ Google
 
 
+# Sheets allows 60 writes a minute; the client library retries 429s and 5xx with exponential backoff.
+RETRIES = 6
+
+
 class GoogleSheetStore:
     def __init__(self, service: Any, spreadsheet_id: str) -> None:
         self.api = service.spreadsheets()
@@ -151,7 +155,7 @@ class GoogleSheetStore:
         self._headers: dict[str, list[str]] = {}
 
     def _sheet_ids(self) -> dict[str, int]:
-        meta = self.api.get(spreadsheetId=self.id, fields="sheets.properties").execute()
+        meta = self.api.get(spreadsheetId=self.id, fields="sheets.properties").execute(num_retries=RETRIES)
         return {s["properties"]["title"]: s["properties"]["sheetId"] for s in meta.get("sheets", [])}
 
     def tab_names(self) -> list[str]:
@@ -161,14 +165,14 @@ class GoogleSheetStore:
         reply = self.api.batchUpdate(
             spreadsheetId=self.id,
             body={"requests": [{"addSheet": {"properties": {"title": name, "gridProperties": {"frozenRowCount": 1}}}}]},
-        ).execute()
+        ).execute(num_retries=RETRIES)
         sheet_id = reply["replies"][0]["addSheet"]["properties"]["sheetId"]
         self.api.values().update(
             spreadsheetId=self.id,
             range=f"'{name}'!A1",
             valueInputOption="RAW",
             body={"values": [[schema.label(h) for h in headers]]},
-        ).execute()
+        ).execute(num_retries=RETRIES)
         requests: list[dict[str, Any]] = [
             {
                 "repeatCell": {
@@ -237,7 +241,7 @@ class GoogleSheetStore:
                     }
                 }
             )
-        self.api.batchUpdate(spreadsheetId=self.id, body={"requests": requests}).execute()
+        self.api.batchUpdate(spreadsheetId=self.id, body={"requests": requests}).execute(num_retries=RETRIES)
         self._headers[name] = list(headers)
 
     def format_tabs(self) -> int:
@@ -246,7 +250,7 @@ class GoogleSheetStore:
 
         meta = self.api.get(
             spreadsheetId=self.id, fields="sheets(properties(sheetId,title),conditionalFormats,bandedRanges)"
-        ).execute()
+        ).execute(num_retries=RETRIES)
         requests: list[dict[str, Any]] = []
         styled = 0
         for s in meta.get("sheets", []):
@@ -265,7 +269,7 @@ class GoogleSheetStore:
             )
             styled += 1
         if requests:
-            self.api.batchUpdate(spreadsheetId=self.id, body={"requests": requests}).execute()
+            self.api.batchUpdate(spreadsheetId=self.id, body={"requests": requests}).execute(num_retries=RETRIES)
         return styled
 
     def _read_values(self, tab: str) -> list[list[Any]]:
@@ -277,7 +281,7 @@ class GoogleSheetStore:
                 valueRenderOption="UNFORMATTED_VALUE",
                 dateTimeRenderOption="FORMATTED_STRING",
             )
-            .execute()
+            .execute(num_retries=RETRIES)
         )
         values: list[list[Any]] = result.get("values", [])
         return values
@@ -288,14 +292,14 @@ class GoogleSheetStore:
         return self._headers[tab]
 
     def header_cells(self, tab: str) -> list[str]:
-        result = self.api.values().get(spreadsheetId=self.id, range=f"'{tab}'!1:1").execute()
+        result = self.api.values().get(spreadsheetId=self.id, range=f"'{tab}'!1:1").execute(num_retries=RETRIES)
         values = result.get("values", [])
         return [str(h).strip() for h in values[0]] if values else []
 
     def set_header_cells(self, tab: str, cells: list[str]) -> None:
         self.api.values().update(
             spreadsheetId=self.id, range=f"'{tab}'!A1", valueInputOption="RAW", body={"values": [cells]}
-        ).execute()
+        ).execute(num_retries=RETRIES)
         self._headers[tab] = [schema.key_of(h) for h in cells]
 
     def read(self, tab: str) -> list[Record]:
@@ -323,13 +327,13 @@ class GoogleSheetStore:
                 insertDataOption="INSERT_ROWS",
                 body=body,
             )
-            .execute()
+            .execute(num_retries=RETRIES)
         )
         match = re.search(r"![A-Z]+(\d+)", reply.get("updates", {}).get("updatedRange", ""))
         return int(match.group(1)) if match else 0
 
     def clear_rows(self, tab: str) -> None:
-        self.api.values().clear(spreadsheetId=self.id, range=f"'{tab}'!A2:ZZ", body={}).execute()
+        self.api.values().clear(spreadsheetId=self.id, range=f"'{tab}'!A2:ZZ", body={}).execute(num_retries=RETRIES)
 
     def update(self, tab: str, updates: list[tuple[int, Row]]) -> None:
         if not updates:
@@ -342,7 +346,7 @@ class GoogleSheetStore:
                 data.append({"range": f"'{tab}'!{col}{row_number}", "values": [[cell_value(value)]]})
         self.api.values().batchUpdate(
             spreadsheetId=self.id, body={"valueInputOption": "USER_ENTERED", "data": data}
-        ).execute()
+        ).execute(num_retries=RETRIES)
 
 
 # ------------------------------------------------------------------------------------------------ the worker's view

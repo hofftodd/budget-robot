@@ -67,7 +67,7 @@ def test_format_tabs_sends_one_batch():
         def __init__(self, name, kw, reply):
             self.name, self.kw, self.reply = name, kw, reply
 
-        def execute(self):
+        def execute(self, **kw):
             log.append((self.name, self.kw))
             return self.reply
 

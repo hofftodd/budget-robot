@@ -9,7 +9,7 @@ class Call:
     def __init__(self, log, name, kwargs, reply):
         self.log, self.name, self.kwargs, self.reply = log, name, kwargs, reply
 
-    def execute(self):
+    def execute(self, **kw):
         self.log.append((self.name, self.kwargs))
         return self.reply
 

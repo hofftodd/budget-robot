@@ -277,7 +277,9 @@ def test_one_bad_batch_doesnt_hold_up_the_rest():
 
     llm.json = flaky
     result = Assistant(book, llm, None).run()
-    assert len(result.errors) == 1 and result.applied_by_llm == 1  # Kroger was in the second batch
+    # The failed batch was retried one merchant at a time, so nothing was lost.
+    assert result.errors == [] and result.applied_by_llm == 1
+    assert calls["n"] == 1 + 10 + 1  # failed batch, 10 single retries, second batch
 
 
 def test_long_numbers_are_masked_and_old_rows_cleaned_up():
@@ -311,3 +313,18 @@ def test_retry_research_clears_only_unanswered_rows():
     store.append(schema.RESEARCH, [{"payee": "Unsure Co", "status": "waiting for you", "key": "UNSURE CO"}])
     assert book.clear_unanswered_research() == 1
     assert [r["key"] for r in rows(store, schema.RESEARCH)] == ["MYSTERY CO", "EXAMPLE PET BARN"]
+
+
+def test_llm_results_are_written_in_one_update():
+    store, book = make_book([(f"Shop {chr(65 + i)}{chr(65 + i)}", -5) for i in range(25)])
+    quick = {f"Shop {chr(65 + i)}{chr(65 + i)}": ("Shopping", "", 0.9) for i in range(25)}
+    writes = []
+    real = store.update
+
+    def counting(tab, updates):
+        writes.append(tab)
+        real(tab, updates)
+
+    store.update = counting
+    assert Assistant(book, FakeLLM(quick, {}), None).run().applied_by_llm == 25
+    assert writes.count(schema.TRANSACTIONS) == 1

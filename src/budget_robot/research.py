@@ -246,6 +246,19 @@ class Assistant:
         self.now = now
 
     def run(self) -> AssistResult:
+        """One pass. Transaction updates are collected and written together, to stay within Sheets' write quota."""
+        self._pending: list[tuple[int, Row]] = []
+        try:
+            return self._run()
+        finally:
+            self._flush()
+
+    def _flush(self) -> None:
+        if self._pending:
+            self.book.store.update(schema.TRANSACTIONS, self._pending)
+            self._pending = []
+
+    def _run(self) -> AssistResult:
         result = AssistResult()
         research = {r.get("key"): r for r in self.book.store.read(schema.RESEARCH) if r.get("key")}
         merchants = self._waiting_merchants()
@@ -278,6 +291,7 @@ class Assistant:
             elif query is not None:
                 continue  # over this poll's search budget; next poll
             new_rows.append(self._research_row(m, guess, searched=query is not None))
+        self._flush()
         if new_rows:
             self.book.store.append(schema.RESEARCH, new_rows)
             result.queued += len(new_rows)
@@ -352,7 +366,7 @@ class Assistant:
         }
         if rule_id:
             row["rule_id"] = rule_id
-        self.book.store.update(schema.TRANSACTIONS, [(r.row, dict(row)) for r in m.rows])
+        self._pending.extend((r.row, dict(row)) for r in m.rows)
 
     # -- the LLM
 
@@ -362,36 +376,54 @@ class Assistant:
         failures = 0
         for start in range(0, len(todo), LLM_BATCH):
             batch = todo[start : start + LLM_BATCH]
-            listing = "\n".join(f"{i}. {m.payee} ({m.direction})" for i, m in enumerate(batch, start=1))
-            user = (
-                f"Categories (category: subcategories):\n{categories.prompt_list()}\n\n"
-                f"Merchants:\n{listing}\n\n"
-                'Answer {"answers": [{"n": 1, "category": "...", "subcategory": "...", "confidence": 0.0}, ...]} '
-                "with one answer per merchant. Use an empty subcategory if none fits."
-            )
             try:
-                reply = self.llm.json(_SYSTEM, user, _BATCH_SCHEMA)
+                out.update(self._ask_batch(batch, categories))
+                failures = 0
+                continue
             except LLMError as e:
-                result.errors.append(str(e))
                 log.warning("LLM categorizing failed for merchants %d-%d: %s", start + 1, start + len(batch), e)
+                if "unreachable" in str(e):
+                    result.errors.append(str(e))
+                    break  # the server is down; try again next poll
+            # Ask about each merchant on its own: a smaller question usually gets an answer.
+            got = 0
+            for m in batch:
+                try:
+                    out.update(self._ask_batch([m], categories))
+                    got += 1
+                except LLMError as e:
+                    log.warning("LLM categorizing failed for one merchant: %s", e)
+            if got == 0:
+                result.errors.append("LLM didn't return JSON")
                 failures += 1
-                if failures >= 2 or "unreachable" in str(e):
-                    break  # the server is down or struggling; try again next poll
-                continue  # one bad batch shouldn't hold up the rest
-            failures = 0
-            raw = reply.get("answers")
-            answers: list[Any] = raw if isinstance(raw, list) else []
-            by_n: dict[int, dict[str, Any]] = {}
-            for a in answers:
-                if isinstance(a, dict) and str(a.get("n", "")).strip().isdigit():
-                    by_n[int(str(a["n"]).strip())] = a
-            for i, m in enumerate(batch, start=1):
-                a = by_n.get(i, {})
-                picked = categories.canonical(str(a.get("category", "")), str(a.get("subcategory", "")))
-                if picked is None:
-                    out[m.key] = Guess()  # unknown category or no answer: treat as "not sure"
-                else:
-                    out[m.key] = Guess(picked[0], picked[1], _confidence(a.get("confidence")))
+                if failures >= 2:
+                    break  # the server is struggling; try again next poll
+        return out
+
+    def _ask_batch(self, batch: list[Merchant], categories: Categories) -> dict[str, Guess]:
+        assert self.llm is not None
+        listing = "\n".join(f"{i}. {m.payee} ({m.direction})" for i, m in enumerate(batch, start=1))
+        user = (
+            f"Categories (category: subcategories):\n{categories.prompt_list()}\n\n"
+            f"Merchants:\n{listing}\n\n"
+            'Answer {"answers": [{"n": 1, "category": "...", "subcategory": "...", "confidence": 0.0}, ...]} '
+            "with one answer per merchant. Use an empty subcategory if none fits."
+        )
+        reply = self.llm.json(_SYSTEM, user, _BATCH_SCHEMA)
+        raw = reply.get("answers")
+        answers: list[Any] = raw if isinstance(raw, list) else []
+        by_n: dict[int, dict[str, Any]] = {}
+        for a in answers:
+            if isinstance(a, dict) and str(a.get("n", "")).strip().isdigit():
+                by_n[int(str(a["n"]).strip())] = a
+        out: dict[str, Guess] = {}
+        for i, m in enumerate(batch, start=1):
+            a = by_n.get(i, {})
+            picked = categories.canonical(str(a.get("category", "")), str(a.get("subcategory", "")))
+            if picked is None:
+                out[m.key] = Guess()  # unknown category or no answer: treat as "not sure"
+            else:
+                out[m.key] = Guess(picked[0], picked[1], _confidence(a.get("confidence")))
         return out
 
     def _research(self, m: Merchant, query: str, categories: Categories, result: AssistResult) -> Guess | None:
