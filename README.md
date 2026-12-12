@@ -43,11 +43,11 @@ Full account numbers are never stored: only the last 4 digits.
 | Paystubs | One row per pay stub: gross, taxes, deductions, net, year-to-date, and each line in `details`. `status` turns to `deposited` when the net pay arrives. |
 | Holdings | What each investment account holds, from its newest statement: symbol, name, quantity, price, value, cost basis and gain. `asset_class` is a first guess (US stocks, International stocks, Bonds, Cash, Target date...); change it and your choice is kept for that symbol. |
 | Investment activity | Buys, sells, dividends, contributions, withdrawals and fees. `Counts as` says how each counts: `contribution` and `withdrawal` are money you moved in or out, `income` and `fee` what the account earned and cost, `trade` a buy or sale inside the account. |
-| Net worth | One row per month: cash, investments, retirement, debts and net worth, rebuilt after each import. |
+| Net worth | One row per month: cash, investments, retirement, property, debts and net worth, rebuilt after each import. |
 | Research | Suggestions for merchants no rule covers, from your LLM or a web search: suggested category, reason, sources. Type `accept` (edit the category first if you like) to save a rule and fill in those transactions, or `reject`. Used once an LLM server is set. |
 | Categories | Your categories. Add, rename or remove rows. |
 | Rules | `pattern` + `match_type` (`exact`, `starts with`, `contains`, `regex`) → `category`. Optional `min_amount`/`max_amount` (the amount's size) and `account`. The most specific rule wins. |
-| Accounts | Rename an account in the `account` column; later imports use your name. Set `type` (Checking, Credit card, Brokerage, IRA, 401(k)...): Net worth groups accounts by it. Don't change `key`. |
+| Accounts | Rename an account in the `account` column; later imports use your name. Set `type` (Checking, Credit card, Brokerage, IRA, 401(k), Home...): Net worth groups accounts by it. Add a row yourself for a home, a car or a loan no statement covers (see Net worth below). Don't change `key`. |
 | Imports | What happened to each file. |
 | Profiles | Spreadsheet layouts. Set `account` for a bank export that has no account column, and `negate` to `TRUE` for exports that show money out as positive. |
 | Balance history | Every balance a statement has shown, per account and day. Net worth is drawn from it. |
@@ -212,6 +212,14 @@ bank transaction that paid them (equal and opposite, within 4 days), which gets 
 day, plus the account's transactions since. Before an account's first statement, a bank or card balance is worked
 back through its transactions (marked in `Estimated from transactions`); investment accounts start at their first
 statement. Debts always count as negative. Set each account's `type` in **Accounts** so it lands in the right group.
+
+**Your home** (or a car, or a loan without statements) has no statements, so you type its value in. Add a row to
+**Accounts** with a name in `account`, `type` Home (or Real estate, Vehicle, Property; Mortgage or Loan for a debt),
+the value in `balance` and the date it's for in `balance_date` (left blank, it's today). Within one poll it gets a key
+and `you` as its source, the value goes into **Balance history**, and Net worth and the Dashboard count it from that
+date on. When you have a newer value (a Zillow estimate, an appraisal, the loan's balance), type it over the old one
+with its date: each date is kept as history, and a second value for the same date replaces the first. To fill in the
+past, add rows to **Balance history** with just `date`, `account` (the same name) and `balance`.
 `dashboard` rebuilds Net worth and the Dashboard on demand.
 
 Share the **Budget Robot** folder and the **Budget Robot** Sheet with anyone else in the household as Editor. They

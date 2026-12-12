@@ -196,7 +196,7 @@ TABS: dict[str, list[str]] = {
     # Every balance a statement has shown, so net worth can be drawn over time.
     BALANCES: ["date", "account", "balance", "source", "account_key", "key"],
     # Rebuilt from Balance history (and Transactions, between statements) after each import.
-    NET_WORTH: ["month", "cash", "investments", "retirement", "debts", "net_worth", "change", "estimated"],
+    NET_WORTH: ["month", "cash", "investments", "retirement", "property", "debts", "net_worth", "change", "estimated"],
 }
 
 # Order of tabs in a new Sheet.
@@ -219,12 +219,15 @@ TAB_ORDER = [
 ]
 
 # Account types (the Accounts tab's type column) and how net worth groups them. Debts count as negative whatever
-# sign the bank gives their balance. A type not listed counts as cash, unless the account has holdings.
+# sign the bank gives their balance. A type not listed counts as cash, unless the account has holdings. Property (a
+# home, a car) has no statements: add a row to Accounts yourself and type in its value and the date (see
+# Book.sync_manual_accounts).
 CASH_TYPES = ["Checking", "Savings", "Money market", "CD"]
 DEBT_TYPES = ["Credit card", "Credit line", "Loan", "Mortgage"]
 RETIREMENT_TYPES = ["IRA", "Roth IRA", "401(k)", "403(b)", "Pension"]
 INVESTMENT_TYPES = ["Investment", "Brokerage", "HSA", "529"]
-ACCOUNT_TYPES = [*CASH_TYPES, *DEBT_TYPES, *INVESTMENT_TYPES, *RETIREMENT_TYPES, "Other"]
+PROPERTY_TYPES = ["Home", "Real estate", "Vehicle", "Property"]
+ACCOUNT_TYPES = [*CASH_TYPES, *DEBT_TYPES, *INVESTMENT_TYPES, *RETIREMENT_TYPES, *PROPERTY_TYPES, "Other"]
 
 # Default categories: (category, subcategory, kind). kind is expense, income or transfer; the Budget tab gets one
 # row per expense category. The groups follow the U.S. Bureau of Labor Statistics Consumer Expenditure Survey, so

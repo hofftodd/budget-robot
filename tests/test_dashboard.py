@@ -186,6 +186,19 @@ def test_new_tabs_are_protected_like_the_others():
     runs = protected_columns(schema.HOLDINGS, holdings)
     covered = {holdings[j] for a, b in runs for j in range(a, b)}
     assert "asset_class" not in covered and {"value", "symbol", "key"} <= covered
-    assert protected_columns(schema.NET_WORTH, schema.TABS[schema.NET_WORTH]) == [(0, 8)]
+    net_worth = schema.TABS[schema.NET_WORTH]
+    assert protected_columns(schema.NET_WORTH, net_worth) == [(0, len(net_worth))]
     acts = schema.TABS[schema.INVESTMENTS]
     assert "notes" not in {acts[j] for a, b in protected_columns(schema.INVESTMENTS, acts) for j in range(a, b)}
+
+
+def test_home_value_counts_in_the_tiles(filled):
+    store, book, _ = filled
+    before = cells(store)["B5"]
+    store.append(schema.ACCOUNTS, [{"account": "Our home", "type": "Home", "balance": "450000"}])
+    drive = MemoryDrive()
+    Pipeline(drive, book, drive.ensure_folders("Budget Robot"), now=lambda: NOW).run_once()  # New/ is empty
+    grid = cells(store)
+    assert grid["B5"] == pytest.approx(before + 450000)
+    assert grid["B6"].endswith("; $450,000 of it property")
+    assert "Our home" in grid.values()
