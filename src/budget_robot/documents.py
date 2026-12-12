@@ -242,7 +242,6 @@ _HOLDING = _obj(
         "account_last4": {"type": "string", "description": "last 4 of the account it's listed under; may be empty"},
     }
 )
-HOLDINGS_SCHEMA = _obj({"holdings": {"type": "array", "items": _HOLDING}})
 _ACCOUNT_PART: dict[str, Any] = {
     "account_last4": _STR,
     "account_type": {"type": "string", "enum": INVESTMENT_TYPES},
@@ -259,6 +258,13 @@ INVESTMENT_SCHEMA = _obj(
         **_ACCOUNT_PART,
         "period_start": _DATE,
         "period_end": _DATE,
+        "other_accounts": {"type": "array", "items": _obj(_ACCOUNT_PART)},
+    }
+)
+# Later pages: their holdings, and any account whose section starts there (a Roth IRA on page 14, say).
+MORE_PAGES_SCHEMA = _obj(
+    {
+        "holdings": {"type": "array", "items": _HOLDING},
         "other_accounts": {"type": "array", "items": _obj(_ACCOUNT_PART)},
     }
 )
@@ -519,13 +525,31 @@ class DocumentReader:
         last4s = [_last4(p.get("account_last4")) for p in parts]
         raw: list[list[Any]] = [list(p.get("holdings") or []) for p in parts]
         for start, chunk in chunks[1:]:
+            known = ", ".join(
+                f"{p.get('account_type')} ••{n}" if n else str(p.get("account_type"))
+                for p, n in zip(parts, last4s, strict=True)
+            )
             more = self._ask(
                 llm,
-                f"These are later pages of the same investment statement (ending {end}). List the holdings on these "
-                f"pages only, or none.\n{HOLDINGS_RULES}{feedback}\n\n" + _text_block(chunk, start),
-                HOLDINGS_SCHEMA,
+                f"These are later pages of the same investment statement (ending {end}). Accounts already found: "
+                f"{known}. List the holdings on these pages only, or none, each with its account's last 4. If an "
+                f"account not yet found has its own section on these pages, describe it in other_accounts (its "
+                f"holdings go in holdings).\n{HOLDINGS_RULES}{feedback}\n\n" + _text_block(chunk, start),
+                MORE_PAGES_SCHEMA,
             )
-            raw[0] += list(more.get("holdings") or [])
+            fresh = 0
+            for o in more.get("other_accounts") or []:
+                n = _last4(o.get("account_last4")) if isinstance(o, dict) else ""
+                if isinstance(o, dict) and n and n not in last4s:
+                    parts.append(o)
+                    last4s.append(n)
+                    raw.append(list(o.get("holdings") or []))
+                    fresh += 1
+            # Untagged holdings belong to the account whose section these pages begin, else to the latest one.
+            home = len(parts) - fresh if fresh else len(parts) - 1
+            for h in more.get("holdings") or []:
+                tag = _last4(h.get("account_last4")) if isinstance(h, dict) else ""
+                raw[last4s.index(tag) if tag and tag in last4s else home].append(h)
         if len(parts) > 1:
             # A holding listed under another account's last 4 belongs to that account.
             routed: list[list[Any]] = [[] for _ in parts]
