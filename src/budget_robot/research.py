@@ -328,6 +328,7 @@ class Assistant:
     ) -> None:
         categories: Categories | None = None
         updates: list[tuple[int, Row]] = []
+        rules: list[Row] = []
         for key, r in research.items():
             decision = r.get("decision").strip().lower()
             status = r.get("status").strip()
@@ -341,14 +342,16 @@ class Assistant:
             if picked is None:
                 updates.append((r.row, {"status": "pick a category from the Categories tab"}))
                 continue
-            self.book.add_rule(
-                id=_rule_id(key),
-                pattern=r.get("payee").strip(),
-                match_type="exact",
-                category=picked[0],
-                subcategory=picked[1],
-                created_by="research",
-                notes=r.get("reason")[:200],
+            rules.append(
+                {
+                    "id": _rule_id(key),
+                    "pattern": r.get("payee").strip(),
+                    "match_type": "exact",
+                    "category": picked[0],
+                    "subcategory": picked[1],
+                    "created_by": "research",
+                    "notes": r.get("reason")[:200],
+                }
             )
             m = merchants.pop(key, None)
             if m is not None:
@@ -356,6 +359,7 @@ class Assistant:
                 result.filled += len(m.rows)
             updates.append((r.row, {"status": APPLIED}))
             result.accepted += 1
+        self.book.add_rules(rules)  # all at once: one read and one write, not one of each per accept
         self.book.store.update(schema.RESEARCH, updates)
 
     def _fill(self, m: Merchant, category: str, subcategory: str, confidence: str, rule_id: str) -> None:
