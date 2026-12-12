@@ -62,6 +62,13 @@ review are highlighted, and Budget shows over-target categories in red. Columns 
 hidden; unhide them any time. It replaces the alternating colors and conditional formatting on its own tabs each
 time, so add your own highlights on a tab of your own.
 
+**Read-only parts.** Header rows, and the columns the worker fills in (ids, dates, payees, amounts, bank text, import
+details, formulas), are protected with a warning: anyone who edits them, including a sort that takes in the header
+row, is asked to confirm first. The yellow columns, the Categories and Rules tabs, and any columns you add yourself
+stay freely editable. Warning-only protection is used rather than locking to named editors, because the Sheet's
+owner can always edit locked ranges anyway (so a lock wouldn't protect the person whose account the worker uses),
+and everyone else in the household would be shut out of fixing things.
+
 **Categories and targets.** The default categories follow the groups of the U.S. Bureau of Labor Statistics
 [Consumer Expenditure Survey](https://www.bls.gov/news.release/cesan.htm), with subcategories like those in common
 budgeting apps. The Budget tab shows the survey's 2025 averages per household (`national_avg_monthly`,

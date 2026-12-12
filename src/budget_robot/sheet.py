@@ -10,7 +10,6 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
-import re
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Protocol
@@ -107,6 +106,7 @@ class MemorySheetStore:
     def read(self, tab: str) -> list[Record]:
         rows = self.tabs[tab]
         headers = self.headers(tab)
+        _check_header_row(tab, headers)
         out = []
         for i, row in enumerate(rows[1:], start=2):
             values = {h: ("" if j >= len(row) else _unquote(row[j])) for j, h in enumerate(headers)}
@@ -151,6 +151,23 @@ def _unquote(value: Any) -> str:
 
 # Sheets allows 60 writes a minute; the client library retries 429s and 5xx with exponential backoff.
 RETRIES = 6
+
+
+class HeaderRowMissing(RuntimeError):
+    """Row 1 of a tab isn't its header row (rows were inserted above it, or it was sorted or deleted).
+
+    Every read and write finds columns by header name and rows by number, so nothing is read or written until the
+    header is back in row 1.
+    """
+
+
+def _check_header_row(tab: str, keys: list[str]) -> None:
+    expected = schema.TABS.get(tab)
+    if expected and expected[0] not in keys:
+        raise HeaderRowMissing(
+            f"Row 1 of the {tab} tab isn't its header row (expected a {schema.label(expected[0])!r} column). "
+            "Put the header row back in row 1; nothing is written to the Sheet until then."
+        )
 
 
 class GoogleSheetStore:
@@ -260,10 +277,12 @@ class GoogleSheetStore:
 
     def format_tabs(self) -> int:
         """Apply sheet_format's look to every tab the worker knows. Returns the number of tabs styled."""
-        from budget_robot.sheet_format import format_requests
+        from budget_robot.sheet_format import PROTECT_NOTE, format_requests
 
         meta = self.api.get(
-            spreadsheetId=self.id, fields="sheets(properties(sheetId,title),conditionalFormats,bandedRanges)"
+            spreadsheetId=self.id,
+            fields="sheets(properties(sheetId,title),conditionalFormats,bandedRanges,"
+            "protectedRanges(protectedRangeId,description))",
         ).execute(num_retries=RETRIES)
         requests: list[dict[str, Any]] = []
         styled = 0
@@ -280,6 +299,10 @@ class GoogleSheetStore:
                 s["properties"]["sheetId"],
                 old_rules=len(s.get("conditionalFormats", [])),
                 old_bandings=[b["bandedRangeId"] for b in s.get("bandedRanges", [])],
+                # Only the protections it added itself; any you set up are left alone.
+                old_protections=[
+                    p["protectedRangeId"] for p in s.get("protectedRanges", []) if p.get("description") == PROTECT_NOTE
+                ],
             )
             styled += 1
         if requests:
@@ -321,30 +344,62 @@ class GoogleSheetStore:
         if not values:
             return []
         headers = [schema.key_of(h) for h in values[0]]
+        _check_header_row(tab, headers)
         self._headers[tab] = headers
         out = []
         for i, row in enumerate(values[1:], start=2):
             out.append(Record(i, {h: ("" if j >= len(row) else _unquote(row[j])) for j, h in enumerate(headers)}))
         return out
 
+    def _current_headers(self, tab: str) -> list[str]:
+        """Row 1 as it is now, checked to still be the header row, and the cached column keys refreshed."""
+        headers = [schema.key_of(h) for h in self.header_cells(tab)]
+        _check_header_row(tab, headers)
+        self._headers[tab] = headers
+        return headers
+
+    def _grid(self, tab: str) -> tuple[int, int]:
+        """(sheetId, rowCount) of a tab."""
+        meta = self.api.get(spreadsheetId=self.id, fields="sheets.properties").execute(num_retries=RETRIES)
+        for sheet in meta.get("sheets", []):
+            props = sheet["properties"]
+            if props["title"] == tab:
+                return props["sheetId"], int(props.get("gridProperties", {}).get("rowCount", 0))
+        raise KeyError(tab)
+
     def append(self, tab: str, rows: list[Row]) -> int:
+        """Write rows right after the last used row and return the first one's row number.
+
+        Not values.append: its table detection decides where "the end" is, and it once put a whole import above the
+        header row. Here the row number is worked out from the data itself, and row 1 is checked first.
+        """
         if not rows:
             return 0
-        headers = self.headers(tab)
-        body = {"values": [[cell_value(r.get(h)) for h in headers] for r in rows]}
-        reply = (
+        headers = self._current_headers(tab)
+        width = schema.col_letter(max(len(headers), 1) - 1)
+        used = (
             self.api.values()
-            .append(
-                spreadsheetId=self.id,
-                range=f"'{tab}'!A1",
-                valueInputOption="USER_ENTERED",
-                insertDataOption="INSERT_ROWS",
-                body=body,
-            )
+            .get(spreadsheetId=self.id, range=f"'{tab}'!A:{width}", valueRenderOption="UNFORMATTED_VALUE")
             .execute(num_retries=RETRIES)
+            .get("values", [])
         )
-        match = re.search(r"![A-Z]+(\d+)", reply.get("updates", {}).get("updatedRange", ""))
-        return int(match.group(1)) if match else 0
+        first = max(len(used), 1) + 1
+        last = first + len(rows) - 1
+        sheet_id, row_count = self._grid(tab)
+        if last > row_count:
+            self.api.batchUpdate(
+                spreadsheetId=self.id,
+                body={
+                    "requests": [
+                        {"appendDimension": {"sheetId": sheet_id, "dimension": "ROWS", "length": last - row_count}}
+                    ]
+                },
+            ).execute(num_retries=RETRIES)
+        body = {"values": [[cell_value(r.get(h)) for h in headers] for r in rows]}
+        self.api.values().update(
+            spreadsheetId=self.id, range=f"'{tab}'!A{first}", valueInputOption="USER_ENTERED", body=body
+        ).execute(num_retries=RETRIES)
+        return first
 
     def clear_rows(self, tab: str) -> None:
         self.api.values().clear(spreadsheetId=self.id, range=f"'{tab}'!A2:ZZ", body={}).execute(num_retries=RETRIES)
@@ -381,7 +436,7 @@ class GoogleSheetStore:
     def update(self, tab: str, updates: list[tuple[int, Row]]) -> None:
         if not updates:
             return
-        headers = self.headers(tab)
+        headers = self._current_headers(tab)
         data = []
         for row_number, values in updates:
             for key, value in values.items():
@@ -475,6 +530,7 @@ class Book:
             if tab not in existing:
                 continue
             cells = self.store.header_cells(tab)
+            _check_header_row(tab, [schema.key_of(c) for c in cells])  # never "relabel" a data row
             known = set(keys)
             wanted = [schema.label(schema.key_of(c)) if schema.key_of(c) in known else c for c in cells]
             if wanted != cells:
@@ -658,10 +714,7 @@ class Book:
         notes: str = "",
     ) -> None:
         """Add a rule, unless one with this id is already there."""
-        if any(r.get("id") == id for r in self.store.read(schema.RULES)):
-            return
-        self.store.append(
-            schema.RULES,
+        self.add_rules(
             [
                 {
                     "id": id,
@@ -672,8 +725,26 @@ class Book:
                     "created_by": created_by,
                     "notes": notes,
                 }
-            ],
+            ]
         )
+
+    def add_rules(self, rules: list[Row]) -> int:
+        """Add rules whose id isn't in the Rules tab yet, with one read and one write however many there are.
+
+        (One read per rule ran into Sheets' 60-reads-a-minute quota when hundreds of Research rows were accepted.)
+        Returns how many were added.
+        """
+        if not rules:
+            return 0
+        have = {r.get("id") for r in self.store.read(schema.RULES)}
+        new: list[Row] = []
+        for rule in rules:
+            rid = str(rule.get("id", ""))
+            if rid and rid not in have:
+                have.add(rid)
+                new.append(rule)
+        self.store.append(schema.RULES, new)
+        return len(new)
 
     def document_keys(self) -> set[str]:
         """Keys of the bills and pay stubs already in the Sheet."""
