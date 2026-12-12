@@ -124,6 +124,7 @@ class MemorySheetStore:
         del self.tabs[tab][1:]
 
     def write_grid(self, tab: str, rows: list[list[Any]]) -> None:
+        _check_grid_tab(tab)
         self.tabs[tab] = [[cell_value(v) for v in row] for row in rows] or [[]]
 
     def update(self, tab: str, updates: list[tuple[int, Row]]) -> None:
@@ -168,6 +169,12 @@ def _check_header_row(tab: str, keys: list[str]) -> None:
             f"Row 1 of the {tab} tab isn't its header row (expected a {schema.label(expected[0])!r} column). "
             "Put the header row back in row 1; nothing is written to the Sheet until then."
         )
+
+
+def _check_grid_tab(tab: str) -> None:
+    """write_grid clears a whole tab, header row included: only ever the Dashboard, never a tab with data."""
+    if tab in schema.TABS:
+        raise ValueError(f"write_grid would wipe the {tab} tab; it's only for the Dashboard.")
 
 
 class GoogleSheetStore:
@@ -406,6 +413,7 @@ class GoogleSheetStore:
 
     def write_grid(self, tab: str, rows: list[list[Any]]) -> None:
         """Replace everything on a tab with these rows, from A1 (for the Dashboard, which has no header row)."""
+        _check_grid_tab(tab)
         self.api.values().clear(spreadsheetId=self.id, range=f"'{tab}'", body={}).execute(num_retries=RETRIES)
         width = max((len(r) for r in rows), default=0)
         if not width:
@@ -420,7 +428,10 @@ class GoogleSheetStore:
         """Colors, merges and charts for the Dashboard, replacing the ones put there before."""
         from budget_robot import dashboard
 
-        fields = "sheets(properties(sheetId,title),charts(chartId),bandedRanges(bandedRangeId))"
+        fields = (
+            "sheets(properties(sheetId,title),charts(chartId),bandedRanges(bandedRangeId),"
+            "protectedRanges(protectedRangeId,description))"
+        )
         meta = self.api.get(spreadsheetId=self.id, fields=fields).execute(num_retries=RETRIES)
         ids = {s["properties"]["title"]: s["properties"]["sheetId"] for s in meta.get("sheets", [])}
         mine = next(s for s in meta.get("sheets", []) if s["properties"]["title"] == schema.DASHBOARD)
@@ -430,6 +441,11 @@ class GoogleSheetStore:
             ids,
             old_charts=[c["chartId"] for c in mine.get("charts", [])],
             old_bandings=[b["bandedRangeId"] for b in mine.get("bandedRanges", [])],
+            old_protections=[
+                p["protectedRangeId"]
+                for p in mine.get("protectedRanges", [])
+                if p.get("description") == dashboard.PROTECT_NOTE
+            ],
         )
         self.api.batchUpdate(spreadsheetId=self.id, body={"requests": reqs}).execute(num_retries=RETRIES)
 
@@ -991,7 +1007,13 @@ class Book:
         names = self.store.tab_names()
         if schema.DASHBOARD not in names:
             self.store.add_tab(schema.DASHBOARD, [])
-        headers = {tab: [schema.key_of(h) for h in self.store.header_cells(tab)] for tab in schema.TABS if tab in names}
+        # Only the tabs its formulas use, from the store's cache where it has one: Sheets allows 60 reads a minute.
+        cached = getattr(self.store, "headers", None)
+        headers = {
+            tab: cached(tab) if cached is not None else [schema.key_of(h) for h in self.store.header_cells(tab)]
+            for tab in dashboard.FORMULA_TABS
+            if tab in names
+        }
         accounts = self.store.read(schema.ACCOUNTS) if schema.ACCOUNTS in names else []
         holdings = self.holdings() if schema.HOLDINGS in names else []
         active = {a.get("account") for a in self.activity()} if schema.INVESTMENTS in names else set()

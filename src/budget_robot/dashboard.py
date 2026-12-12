@@ -29,6 +29,19 @@ RULE = "#D5DCE6"
 SERIES = ["#257DE0", "#F47230", "#00B894"]
 REFERENCE = "#B8C4D6"  # a target or other reference value next to a series
 
+# The tabs whose columns the formulas reference (plus Net worth, which a chart reads).
+FORMULA_TABS = [
+    schema.TRANSACTIONS,
+    schema.CATEGORIES,
+    schema.BUDGET,
+    schema.INVESTMENTS,
+    schema.BILLS,
+    schema.SUBSCRIPTIONS,
+    schema.RESEARCH,
+    schema.PAYSTUBS,
+    schema.NET_WORTH,
+]
+PROTECT_NOTE = "Budget Robot: the Dashboard is rebuilt after each import, so edits here don't last."
 MONEY = "$#,##0;[Red]-$#,##0"
 PERCENT = "0%"
 MONTH = "mmm yyyy"
@@ -647,11 +660,13 @@ def requests(
     *,
     old_charts: list[int] | None = None,
     old_bandings: list[int] | None = None,
+    old_protections: list[int] | None = None,
 ) -> list[dict[str, Any]]:
     """Every request to style the Dashboard, starting from a clean tab (old charts, bands, merges and formats)."""
     rows = max(len(d.cells), 1) + 2
     reqs: list[dict[str, Any]] = [{"deleteEmbeddedObject": {"objectId": cid}} for cid in old_charts or []]
     reqs += [{"deleteBanding": {"bandedRangeId": b}} for b in old_bandings or []]
+    reqs += [{"deleteProtectedRange": {"protectedRangeId": p}} for p in old_protections or []]
     whole = {"sheetId": sheet_id}
     reqs += [
         {"unmergeCells": {"range": whole}},
@@ -745,4 +760,12 @@ def requests(
         reqs.append({"updateBorders": {"range": _grid(sheet_id, r0, r1, c0, c1), side: border}})
     for c in d.charts:
         reqs.append(_chart(c, sheet_id, sheet_ids))
+    # The whole tab is the worker's: anyone editing it is asked to confirm, since the next rebuild replaces it.
+    reqs.append(
+        {
+            "addProtectedRange": {
+                "protectedRange": {"range": {"sheetId": sheet_id}, "description": PROTECT_NOTE, "warningOnly": True}
+            }
+        }
+    )
     return reqs

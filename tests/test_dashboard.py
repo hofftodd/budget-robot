@@ -101,12 +101,15 @@ def test_empty_sheet_explains_itself():
 def test_requests(filled):
     _, _, styled = filled
     ids = {schema.DASHBOARD: 9, schema.NET_WORTH: 4}
-    reqs = dashboard.requests(styled[0], 9, ids, old_charts=[11, 12], old_bandings=[7])
-    assert reqs[:3] == [
+    reqs = dashboard.requests(styled[0], 9, ids, old_charts=[11, 12], old_bandings=[7], old_protections=[3])
+    assert reqs[:4] == [
         {"deleteEmbeddedObject": {"objectId": 11}},
         {"deleteEmbeddedObject": {"objectId": 12}},
         {"deleteBanding": {"bandedRangeId": 7}},
+        {"deleteProtectedRange": {"protectedRangeId": 3}},
     ]
+    protect = reqs[-1]["addProtectedRange"]["protectedRange"]
+    assert protect["warningOnly"] and protect["range"] == {"sheetId": 9}
     props = next(r["updateSheetProperties"]["properties"] for r in reqs if "updateSheetProperties" in r)
     assert props["index"] == 0 and props["gridProperties"]["hideGridlines"]
     charts = [r["addChart"]["chart"] for r in reqs if "addChart" in r]
@@ -162,3 +165,27 @@ def test_google_store_writes_and_styles(filled):
     name, body = svc.log[-1]
     assert name == "batchUpdate"
     assert body["body"]["requests"][0] == {"deleteEmbeddedObject": {"objectId": 5}}
+
+
+def test_write_grid_never_wipes_a_data_tab():
+    store = MemorySheetStore()
+    Book(store).ensure_template()
+    with pytest.raises(ValueError, match="only for the Dashboard"):
+        store.write_grid(schema.TRANSACTIONS, [["x"]])
+    svc = FakeService([])
+    svc._s = DashboardSpreadsheets(svc.log)
+    with pytest.raises(ValueError):
+        GoogleSheetStore(svc, "sheet").write_grid(schema.HOLDINGS, [["x"]])
+    assert svc.log == []
+
+
+def test_new_tabs_are_protected_like_the_others():
+    from budget_robot.sheet_format import protected_columns
+
+    holdings = schema.TABS[schema.HOLDINGS]
+    runs = protected_columns(schema.HOLDINGS, holdings)
+    covered = {holdings[j] for a, b in runs for j in range(a, b)}
+    assert "asset_class" not in covered and {"value", "symbol", "key"} <= covered
+    assert protected_columns(schema.NET_WORTH, schema.TABS[schema.NET_WORTH]) == [(0, 8)]
+    acts = schema.TABS[schema.INVESTMENTS]
+    assert "notes" not in {acts[j] for a, b in protected_columns(schema.INVESTMENTS, acts) for j in range(a, b)}
