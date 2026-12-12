@@ -72,6 +72,49 @@ class Transaction:
 
 
 @dataclass
+class Holding:
+    """One position in an investment account on one date. Cash is a holding too (symbol "Cash")."""
+
+    symbol: str  # ticker, or the security's id (CUSIP) when there's no ticker, or "Cash"
+    name: str
+    value: Decimal
+    quantity: Decimal | None = None
+    price: Decimal | None = None
+    cost_basis: Decimal | None = None
+    security_type: str = ""  # Stock, Fund, Bond, Option, Cash, Other
+
+
+# How each kind of investment activity counts. Money you move in or out, what the account earns, what it costs, and
+# trades inside the account (which aren't money in or out at all).
+FLOW_CONTRIBUTION = "contribution"
+FLOW_WITHDRAWAL = "withdrawal"
+FLOW_INCOME = "income"
+FLOW_FEE = "fee"
+FLOW_TRADE = "trade"
+FLOW_OTHER = "other"
+FLOWS = [FLOW_CONTRIBUTION, FLOW_WITHDRAWAL, FLOW_INCOME, FLOW_FEE, FLOW_TRADE, FLOW_OTHER]
+
+
+@dataclass
+class Activity:
+    """One investment transaction: a buy, sell, dividend, contribution, fee and so on."""
+
+    date: dt.date
+    action: str  # buy, sell, dividend, interest, reinvest, contribution, withdrawal, fee, transfer, ...
+    flow: str  # one of FLOWS
+    amount: Decimal  # the cash effect on the account: + in (sale, dividend, contribution), - out (buy, fee)
+    symbol: str = ""
+    security: str = ""
+    quantity: Decimal | None = None
+    price: Decimal | None = None
+    description: str = ""
+    fitid: str = ""
+    account: str = ""
+    account_key: str = ""
+    id: str = ""
+
+
+@dataclass
 class Statement:
     """What one parser returns for one account in one file."""
 
@@ -83,6 +126,11 @@ class Statement:
     end: dt.date | None = None
     notes: list[str] = field(default_factory=list)
     from_pdf: bool = False  # read by the LLM: matched against other sources by date and amount (see pipeline)
+    # Investment accounts: positions on holdings_date (cash included), and buys, sells, dividends and so on.
+    holdings: list[Holding] = field(default_factory=list)
+    holdings_date: dt.date | None = None
+    activity: list[Activity] = field(default_factory=list)
+    match_by_last4: bool = False  # the export doesn't name the firm: reuse an account in the Sheet with these last 4
 
 
 def assign_ids(transactions: list[Transaction]) -> None:
@@ -105,3 +153,19 @@ def assign_ids(transactions: list[Transaction]) -> None:
             key = f"{base}|{n}"
             prefix = "h"
         t.id = prefix + hashlib.sha256(key.encode()).hexdigest()[:15]
+
+
+def assign_activity_ids(items: list[Activity]) -> None:
+    """Stable ids for investment activity, like `assign_ids`: the firm's own id when there is one, else a hash."""
+    seen: dict[str, int] = {}
+    for a in items:
+        if a.fitid:
+            key = f"fitid|{a.account_key}|{a.fitid}"
+            prefix = "i"
+        else:
+            base = f"{a.account_key}|{a.date.isoformat()}|{a.action}|{a.symbol}|{a.amount}|{a.quantity}"
+            n = seen.get(base, 0)
+            seen[base] = n + 1
+            key = f"{base}|{n}"
+            prefix = "j"
+        a.id = prefix + hashlib.sha256(key.encode()).hexdigest()[:15]

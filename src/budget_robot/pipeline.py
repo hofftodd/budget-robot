@@ -9,11 +9,11 @@ from dataclasses import dataclass, field
 
 from budget_robot import parsers
 from budget_robot.categorize import STATUS_REVIEWED, Rule, categorize, clean_payee, to_decimal
-from budget_robot.documents import Document, DocumentReader
+from budget_robot.documents import STATEMENT_TOTAL, Document, DocumentReader
 from budget_robot.drive import Drive, DriveFile, Folders
 from budget_robot.llm import LLMError
 from budget_robot.match import MatchResult, match_documents
-from budget_robot.models import Account, Statement, Transaction, assign_ids, mask_numbers
+from budget_robot.models import Account, Statement, Transaction, assign_activity_ids, assign_ids, mask_numbers
 from budget_robot.parsers import ParseError, ofx, pdf, tabular
 from budget_robot.recurring import find_recurring
 from budget_robot.research import Assistant, AssistResult
@@ -29,6 +29,8 @@ CROSS_SOURCE_DAYS = 2
 # A PDF the LLM can't answer for (server down, no JSON) waits in New/; after this many polls it goes to Failed/.
 PDF_LLM_TRIES = 3
 PDF_SOURCE = "pdf"  # the Accounts tab's source for an account first seen in a PDF
+EXPORT_SOURCE = "export"  # ... or in an investment export that doesn't name the firm
+LOOSE_SOURCES = (PDF_SOURCE, EXPORT_SOURCE)  # accounts matched by last 4 alone
 
 
 @dataclass
@@ -122,6 +124,7 @@ class Pipeline:
         self.ocr = ocr
         self._waiting_noted: set[str] = set()
         self._llm_tries: dict[str, int] = {}
+        self._activity: list[Record] = []
 
     def run_once(self) -> RunResult:
         result = self._import_new()
@@ -144,6 +147,8 @@ class Pipeline:
         accounts = self.book.accounts()
         existing_records = self.book.transactions()
         known_ids = {r.get("id") for r in existing_records if r.get("id")}
+        self._activity = self.book.activity()
+        known_ids |= {r.get("id") for r in self._activity if r.get("id")}
         recent: list[Candidate] = []
         for rec in existing_records:
             t = _existing_transaction(rec)
@@ -161,8 +166,18 @@ class Pipeline:
         if any(fr.rows_added for fr in result.files) or (result.matched and result.matched.categorized):
             self.refresh_subscriptions()
         if any(fr.status == "imported" for fr in result.files):
+            self.refresh_reports()
             self.book.restyle()  # new rows get the same formats and dropdowns
         return result
+
+    def refresh_reports(self) -> None:
+        """Tie investment contributions to bank transfers, then rebuild Net worth and the Dashboard."""
+        try:
+            self.book.match_investment_transfers()
+            self.book.write_net_worth(self.now().date())
+            self.book.write_dashboard(self.now())
+        except Exception:  # a report must never stop an import
+            log.warning("Couldn't rebuild Net worth or the Dashboard", exc_info=True)
 
     def refresh_subscriptions(self) -> int:
         """Rebuild the Subscriptions tab from every transaction in the Sheet. Returns how many were found."""
@@ -229,6 +244,7 @@ class Pipeline:
                     data,
                     f.name if f.mime_type != "application/vnd.google-apps.spreadsheet" else f.name + ".xlsx",
                     profiles,
+                    today=now.date(),
                 )
                 statements = res.statements
                 if res.new_profile:
@@ -331,11 +347,12 @@ class Pipeline:
         return FileResult(f.name, status, message=message)
 
     @staticmethod
-    def _same_account(account: Account, from_pdf: bool, accounts: dict[str, Record]) -> Account:
+    def _same_account(account: Account, loose: bool, accounts: dict[str, Record]) -> Account:
         """The LLM names the bank in its own words, so a PDF's account and an export's can differ only by that.
+        Investment CSV exports often don't name the firm at all.
 
-        A PDF statement reuses the one account in the Sheet with the same last 4; an export reuses one that was
-        added from a PDF.
+        Such a statement (loose) reuses the one account in the Sheet with the same last 4; any other statement
+        reuses one that was added from one of them.
         """
         if account.key in accounts or not account.last4:
             return account
@@ -344,7 +361,7 @@ class Pipeline:
             for r in accounts.values()
             if r.get("last4") == account.last4
             and r.get("key").count("|") == 2
-            and (from_pdf or r.get("source") == PDF_SOURCE)
+            and (loose or r.get("source") in LOOSE_SOURCES)
         ]
         if len(same) != 1:
             return account
@@ -365,16 +382,29 @@ class Pipeline:
         notes: list[str] = []
         names: list[str] = []
         batch_ids: set[str] = set()
+        activity_added = holdings_written = 0
         for st in statements:
             notes.extend(st.notes)
-            if not st.transactions and st.balance is None:
+            if not st.transactions and st.balance is None and not st.activity and not st.holdings:
                 continue
-            st.account = self._same_account(st.account, st.from_pdf, accounts)
+            st.account = self._same_account(st.account, st.from_pdf or st.match_by_last4, accounts)
             rec = accounts.get(st.account.key)
             name = rec.get("account") if rec is not None and rec.get("account") else st.account.label
             names.append(name)
-            source = PDF_SOURCE if st.from_pdf else "statements"
+            source = PDF_SOURCE if st.from_pdf else EXPORT_SOURCE if st.match_by_last4 else "statements"
             self.book.upsert_account(st.account, name, st.balance, st.balance_date, now, accounts, source)
+            if st.balance is not None and st.balance_date is not None:
+                self.book.add_balance(st.account.key, name, st.balance, st.balance_date, source)
+            if (
+                st.holdings
+                and st.holdings_date is not None
+                and self.book.write_holdings(st.account.key, name, st.holdings, st.holdings_date, f.link or f.name)
+            ):
+                holdings_written += len(st.holdings)
+            if st.activity:
+                added, skipped = self._add_activity(f, st, name, known_ids, now)
+                activity_added += added
+                duplicates += skipped
             for t in st.transactions:
                 t.account = name
                 t.account_key = t.account_key or st.account.key
@@ -397,7 +427,36 @@ class Pipeline:
                 t.payee_raw, t.memo = mask_numbers(t.payee_raw), mask_numbers(t.memo)
                 t.source_file = f.link or f.name
                 new_txns.append(t)
+        if activity_added:
+            notes.append(f"{activity_added} investment activity row(s) added.")
+        if holdings_written:
+            notes.append(f"{holdings_written} holding(s) updated.")
         return new_txns, duplicates, notes, names
+
+    def _add_activity(
+        self, f: DriveFile, st: Statement, name: str, known_ids: set[str], now: dt.datetime
+    ) -> tuple[int, int]:
+        """Add a statement's investment activity that isn't in the Sheet yet. Returns (added, duplicates)."""
+        for a in st.activity:
+            a.account, a.account_key = name, st.account.key
+        assign_activity_ids(st.activity)
+        items = st.activity
+        if all(a.action == STATEMENT_TOTAL for a in items) and st.start and st.end:
+            # A PDF's period totals stand in only when no export has given the activity itself.
+            start, end = st.start, st.end
+            covered = any(
+                r.get("account") == name
+                and r.get("action") != STATEMENT_TOTAL
+                and (d := parse_sheet_date(r.get("date"))) is not None
+                and start <= d <= end
+                for r in self._activity
+            )
+            if covered:
+                return 0, 0
+        fresh = [a for a in items if a.id not in known_ids]
+        known_ids.update(a.id for a in fresh)
+        self.book.add_activity(fresh, f.link or f.name, now)
+        return len(fresh), len(items) - len(fresh)
 
     @staticmethod
     def _cross_source(names: set[str], from_pdf: bool, recent: list[Candidate]) -> list[Transaction]:
