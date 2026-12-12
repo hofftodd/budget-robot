@@ -440,6 +440,8 @@ class Pipeline:
             self.book.upsert_account(st.account, name, st.balance, st.balance_date, now, accounts, source)
             if st.balance is not None and st.balance_date is not None:
                 self.book.add_balance(st.account.key, name, st.balance, st.balance_date, source)
+            if st.opening_balance is not None and st.opening_date is not None:
+                self.book.add_balance(st.account.key, name, st.opening_balance, st.opening_date, source)
             if (
                 st.holdings
                 and st.holdings_date is not None

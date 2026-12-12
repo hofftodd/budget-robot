@@ -1246,7 +1246,6 @@ class Book:
             wanted += [c for c, k in zip(cells, have, strict=True) if k not in schema.TABS[schema.NET_WORTH]]
             self.store.set_header_cells(schema.NET_WORTH, wanted)
         out: list[Row] = []
-        previous: Decimal | None = None
         for r in rows:
             out.append(
                 {
@@ -1257,11 +1256,11 @@ class Book:
                     "property": r.property_value,
                     "debts": r.debts,
                     "net_worth": r.net_worth,
-                    "change": "" if previous is None else r.net_worth - previous,
+                    "change": "" if r.change is None else r.change,
                     "estimated": ", ".join(r.estimated),
+                    "new_accounts": ", ".join(r.new_accounts),
                 }
             )
-            previous = r.net_worth
         if out:
             self.store.append(schema.NET_WORTH, out)
         return rows

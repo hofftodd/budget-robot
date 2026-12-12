@@ -234,6 +234,7 @@ INVESTMENT_SCHEMA = _obj(
         "account_type": {"type": "string", "enum": INVESTMENT_TYPES},
         "period_start": _DATE,
         "period_end": _DATE,
+        "beginning_value": _NUM_OR_NULL,
         "ending_value": _NUM,
         "contributions": _NUM_OR_NULL,
         "withdrawals": _NUM_OR_NULL,
@@ -246,7 +247,8 @@ HOLDINGS_RULES = """List every position the account holds at the end of the peri
 positions section: symbol, name, quantity, price, market value, and cost basis where shown. Include cash and money
 market or sweep balances as positions (symbol Cash if they have no ticker). Skip subtotal and total lines.
 contributions, withdrawals, income (dividends, interest, capital gain distributions) and fees are this period's
-totals from the account summary, as positive numbers, or null if the statement doesn't show them."""
+totals from the account summary, as positive numbers, or null if the statement doesn't show them. beginning_value is
+the account's total value at the start of the period (beginning balance), or null if not shown."""
 VALUE_TOLERANCE = Decimal("0.002")  # holdings may be rounded to the dollar; their sum must be this close
 
 SYSTEM = (
@@ -513,6 +515,7 @@ class DocumentReader:
             acct_type = acct_type.capitalize()
         account = Account(institution=institution, last4=_last4(a.get("account_last4")), type=acct_type)
         period_start = _date(a.get("period_start"))
+        beginning = _money_or_none(a.get("beginning_value"))
         st = Statement(
             account=account,
             balance=value,
@@ -523,6 +526,9 @@ class DocumentReader:
             holdings=holdings,
             holdings_date=end if holdings else None,
         )
+        if beginning is not None and period_start is not None and period_start < end:
+            # The value when the period began gives net worth one more point back in time.
+            st.opening_balance, st.opening_date = beginning, period_start - dt.timedelta(days=1)
         period = f"{period_start} to {end}" if period_start else f"ending {end}"
         for key, action, flow, sign in (
             ("contributions", "contributions", FLOW_CONTRIBUTION, 1),

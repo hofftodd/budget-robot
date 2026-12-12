@@ -130,6 +130,9 @@ class Statement:
     holdings: list[Holding] = field(default_factory=list)
     holdings_date: dt.date | None = None
     activity: list[Activity] = field(default_factory=list)
+    # A balance from before the period (an investment statement's beginning value), recorded as history only.
+    opening_balance: Decimal | None = None
+    opening_date: dt.date | None = None
     match_by_last4: bool = False  # the export doesn't name the firm: reuse an account in the Sheet with these last 4
 
 

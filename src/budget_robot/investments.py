@@ -115,6 +115,10 @@ class NetWorthRow:
     debts: Decimal
     estimated: list[str]
     property_value: Decimal = Decimal(0)  # a home, a car: values you type into Accounts
+    # Change since the previous month among accounts known in both: an account counted for the first time (a new
+    # statement, a home you typed in) isn't a gain. None for the first row.
+    change: Decimal | None = None
+    new_accounts: list[str] = field(default_factory=list)
 
     @property
     def net_worth(self) -> Decimal:
@@ -140,18 +144,22 @@ def net_worth_by_month(accounts: Iterable[AccountHistory], today: dt.date) -> li
             first = min(first, min(d for d, _ in a.transactions))
     first = max(first, (today.replace(day=1) - dt.timedelta(days=31 * MAX_MONTHS)).replace(day=1))
     rows: list[NetWorthRow] = []
+    values: list[dict[int, Decimal]] = []  # per row: each known account's value, by its position in accounts
     month = first.replace(day=1)
     while month <= today:
         end = min(_month_end(month), today)
         totals: dict[str, Decimal] = defaultdict(Decimal)
         estimated: list[str] = []
-        for a in accounts:
+        known: dict[int, Decimal] = {}
+        for n, a in enumerate(accounts):
             value, guessed = a.balance_on(end)
             if value is None:
                 continue
             totals[a.group] += value
+            known[n] = value
             if guessed:
                 estimated.append(a.name)
+        values.append(known)
         rows.append(
             NetWorthRow(
                 month=end,
@@ -169,6 +177,13 @@ def net_worth_by_month(accounts: Iterable[AccountHistory], today: dt.date) -> li
         (rows[0].cash, rows[0].investments, rows[0].retirement, rows[0].property_value, rows[0].debts)
     ):
         rows.pop(0)
+        values.pop(0)
+    for i in range(1, len(rows)):
+        before, now = values[i - 1], values[i]
+        rows[i].change = sum((v - before[n] for n, v in now.items() if n in before), Decimal(0)) - sum(
+            (v for n, v in before.items() if n not in now), Decimal(0)
+        )
+        rows[i].new_accounts = sorted(accounts[n].name for n in now if n not in before)
     return rows
 
 
