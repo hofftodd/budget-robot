@@ -311,7 +311,7 @@ class Pipeline:
             profiles[new_profile.fingerprint] = new_profile
 
         if document is not None and (document.bill is not None or document.paystub is not None):
-            return self._file_document(f, document, imported, year_folder, now)
+            return self._file_document(f, document, imported, year_folder, now, accounts)
 
         new_txns, duplicates, notes, account_names = self._prepare(f, statements, accounts, known_ids, recent, now)
         if document is not None and document.summary:
@@ -372,7 +372,13 @@ class Pipeline:
         return document
 
     def _file_document(
-        self, f: DriveFile, document: Document, imported: set[str], year_folder: str, now: dt.datetime
+        self,
+        f: DriveFile,
+        document: Document,
+        imported: set[str],
+        year_folder: str,
+        now: dt.datetime,
+        accounts: dict[str, Record],
     ) -> FileResult:
         """Add a bill or pay stub to its tab (unless it's there already), log it and file the PDF away."""
         key = document.bill.key if document.bill is not None else document.paystub.key  # type: ignore[union-attr]
@@ -386,6 +392,16 @@ class Pipeline:
             assert document.paystub is not None
             self.book.add_paystub(document.paystub, source, now)
             status, message = "imported", document.summary
+        bill = document.bill
+        day = (bill.period_end or bill.bill_date or bill.due_date) if bill is not None else None
+        if bill is not None and bill.loan_balance is not None and day is not None:
+            # A mortgage or loan statement also says what's still owed: keep it in Accounts, so it counts as a debt.
+            account = Account(institution=bill.provider, last4=bill.last4, type=bill.loan_type)
+            rec = accounts.get(account.key)
+            name = rec.get("account") if rec is not None and rec.get("account") else account.label
+            self.book.upsert_account(account, name, bill.loan_balance, day, now, accounts, PDF_SOURCE)
+            self.book.add_balance(account.key, name, bill.loan_balance, day, PDF_SOURCE)
+            message += f" {bill.loan_type} balance {bill.loan_balance:,.2f}."
         self.book.log_import(now=now, file_name=f.name, status=status, message=message, file_id=f.id, md5=f.md5)
         imported.add(f.md5)
         self.drive.move(f, self.folders.new, year_folder, note=f"Imported {now:%Y-%m-%d %H:%M}: {message}")

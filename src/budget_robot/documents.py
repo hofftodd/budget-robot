@@ -95,6 +95,12 @@ class Bill:
     usage: str = ""
     category: str = ""
     subcategory: str = ""
+    # A mortgage or loan statement: the principal still owed, which goes to Accounts as a debt.
+    loan_balance: Decimal | None = None
+
+    @property
+    def loan_type(self) -> str:
+        return "Mortgage" if "mortgage" in f"{self.subcategory} {self.provider}".lower() else "Loan"
 
     @property
     def key(self) -> str:
@@ -214,6 +220,7 @@ BILL_SCHEMA = _obj(
         "usage": _STR,
         "category": _STR,
         "subcategory": _STR,
+        "loan_balance": _NUM_OR_NULL,
     }
 )
 _HOLDING = _obj(
@@ -585,7 +592,9 @@ class DocumentReader:
             f"This is a bill from {institution or 'a provider'}. Give the provider's name as a person would say it, "
             "the bill (statement) date, the due date, the service period, the total amount due now (negative for a "
             "credit), the usage in words if shown (for example '642 kWh' or '4,200 gal'), and the budget category "
-            f"and subcategory that fit best, from this list:\n{listing}{feedback}\n\n" + _text_block(pages[:4]),
+            f"and subcategory that fit best, from this list:\n{listing}\nFor a mortgage or loan statement, "
+            "loan_balance is the principal balance still owed (not the payment due); otherwise null."
+            f"{feedback}\n\n" + _text_block(pages[:4]),
             BILL_SCHEMA,
         )
         provider = " ".join(str(a.get("provider") or institution).split())[:80]
@@ -600,7 +609,10 @@ class DocumentReader:
             period_end=_date(a.get("period_end")),
             last4=_last4(a.get("account_last4")),
             usage=" ".join(str(a.get("usage") or "").split())[:60],
+            loan_balance=_money_or_none(a.get("loan_balance")),
         )
+        if bill.loan_balance is not None:
+            bill.loan_balance = abs(bill.loan_balance)
         if bill.bill_date is None and bill.due_date is None:
             raise CheckFailed("Neither the bill date nor the due date is readable.")
         category, subcategory = str(a.get("category") or "").strip(), str(a.get("subcategory") or "").strip()

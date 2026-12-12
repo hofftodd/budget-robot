@@ -92,6 +92,47 @@ def test_same_bill_twice_adds_one_row(make_pdf):
     assert result.files[1].message.startswith("Already in the Sheet")
 
 
+def test_mortgage_statement_adds_the_loan_as_a_debt(make_pdf):
+    mortgage = bill(
+        provider="Example Home Loans",
+        amount_due=2100.00,
+        usage="",
+        category="Housing",
+        subcategory="Mortgage or rent",
+        loan_balance=-250000.00,  # shown either sign; stored as owed
+    )
+    env = Env(ScriptedLLM(d.BILL, bill=mortgage))
+    env.drive.put(env.folders.new, "mortgage.pdf", make_pdf([["Example mortgage statement text, long enough"]]))
+    (f,) = env.pipeline.run_once().files
+    assert f.message.endswith("Mortgage balance 250,000.00.")
+    assert len(env.rows(schema.BILLS)) == 1
+    (a,) = env.rows(schema.ACCOUNTS)
+    assert (a["account"], a["type"], a["balance"], a["balance_date"], a["source"]) == (
+        "Example Home Loans Mortgage ••1234",
+        "Mortgage",
+        "250000",
+        "2026-10-31",
+        "pdf",
+    )
+    nw = env.rows(schema.NET_WORTH)
+    assert [(r["month"], r["debts"]) for r in nw] == [
+        ("2026-10-31", "-250000"),  # from the statement date, carried forward
+        ("2026-11-30", "-250000"),
+        ("2026-12-09", "-250000"),
+    ]
+
+    # The same statement again (or a re-import) records nothing twice.
+    env.drive.put(env.folders.new, "again.pdf", make_pdf([["Example mortgage statement text, again, long enough"]]))
+    env.pipeline.run_once()
+    assert len(env.rows(schema.ACCOUNTS)) == 1 and len(env.rows(schema.BALANCES)) == 1
+
+    # An ordinary bill has no loan balance and adds no account.
+    other = Env(ScriptedLLM(d.BILL, bill=bill()))
+    other.drive.put(other.folders.new, "electric.pdf", make_pdf([["Example electric bill text, long enough"]]))
+    other.pipeline.run_once()
+    assert other.rows(schema.ACCOUNTS) == []
+
+
 def test_bill_payment_needs_the_name_when_amounts_collide(pdf, fixture_bytes):
     env = Env(ScriptedLLM(d.BILL, bill=bill(provider="Example Water", amount_due=45.67, due_date="2026-11-05")))
     env.drive.put(env.folders.new, "checking.qfx", fixture_bytes("checking.qfx"))
