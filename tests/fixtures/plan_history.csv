@@ -1,0 +1,7 @@
+Date,Plan name,Plan number,Transaction type,Transaction description,Investment,Source,Contributed by,Shares/units,Amount
+11/12/2026,EXAMPLE CORP SAVINGS PLAN,55501,Contribution,Contributions: Employer,EXAMPLE TARGET 2030,Employer match,Employer,8.72,337.48
+11/12/2026,EXAMPLE CORP SAVINGS PLAN,55501,Contribution,Contributions: Employee,EXAMPLE TARGET 2030,Roth deferral,You,30.906,1196.05
+11/05/2026,EXAMPLE CORP SAVINGS PLAN,55501,Exchange Out,Exchanges,EXAMPLE TARGET 2005,,,-2842.866,-68882.64
+11/05/2026,EXAMPLE CORP SAVINGS PLAN,55501,Exchange In,Exchanges,EXAMPLE TARGET 2030,,,1785.112,68882.64
+11/05/2026,EXAMPLE CORP SAVINGS PLAN,55501,Realized Gain/Loss,Realized Gain/Loss,EXAMPLE TARGET 2005,,,0,-573.96
+10/31/2026,EXAMPLE CORP SAVINGS PLAN,55501,Fees,Recordkeeping Fee,EXAMPLE TARGET 2005,,,-0.12,-3.00

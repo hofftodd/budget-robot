@@ -236,6 +236,44 @@ def test_import_brokerage(env, fixture_bytes):
     assert len(rows(store, schema.BALANCES)) == 1
 
 
+def test_workplace_plan_history(env, fixture_bytes):
+    drive, folders, store, _, pipeline = env
+    (st,) = tabular.parse(fixture_bytes("plan_history.csv"), "transactionHistory.csv", {}).statements
+    assert (st.account.type, st.account.last4) == ("401(k)", "5501")  # a plan export doesn't say 401(k)
+    assert [(a.action, a.flow, a.amount) for a in st.activity] == [
+        ("contribution", "contribution", D("337.48")),
+        ("contribution", "contribution", D("1196.05")),
+        ("exchange", "trade", D("-68882.64")),
+        ("exchange", "trade", D("68882.64")),
+        ("realized gain/loss", "other", D("-573.96")),
+        ("fee", "fee", D("-3.00")),
+    ]
+    assert st.activity[0].security == "EXAMPLE TARGET 2030" and st.activity[1].quantity == D("30.906")
+
+    # The 401(k) came in from a statement that showed no account number: the history joins it.
+    store.append(
+        schema.ACCOUNTS,
+        [
+            {
+                "account": "Example Funds 401(k)",
+                "institution": "Example Funds",
+                "type": "401(k)",
+                "balance": "1000",
+                "balance_date": "2026-12-09",
+                "source": "pdf",
+                "key": "Example Funds|401(k)|",
+            }
+        ],
+    )
+    drive.put(folders.new, "transactionHistory.csv", fixture_bytes("plan_history.csv"))
+    (f,) = pipeline.run_once().files
+    assert (f.status, f.rows_added) == ("imported", 0)
+    assert rows(store, schema.TRANSACTIONS) == []  # none of it is bank activity
+    assert len(rows(store, schema.ACCOUNTS)) == 1
+    acts = rows(store, schema.INVESTMENTS)
+    assert len(acts) == 6 and {a["account"] for a in acts} == {"Example Funds 401(k)"}
+
+
 def test_export_reuses_the_ofx_account(env, fixture_bytes):
     drive, folders, store, _, pipeline = env
     drive.put(folders.new, "brokerage.qfx", fixture_bytes("brokerage.qfx"))

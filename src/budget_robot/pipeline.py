@@ -424,6 +424,17 @@ class Pipeline:
             and r.get("key").count("|") == 2
             and (loose or r.get("source") in LOOSE_SOURCES)
         ]
+        if not same and loose:
+            # A statement that showed no account number (a 401(k) read from a PDF, say): the one account of the
+            # same type without last 4 digits.
+            same = [
+                r
+                for r in accounts.values()
+                if not r.get("last4")
+                and r.get("type") == account.type
+                and r.get("key").count("|") == 2
+                and not r.get("key").startswith("|")
+            ]
         if len(same) != 1:
             return account
         institution, type_, last4 = same[0].get("key").split("|")
