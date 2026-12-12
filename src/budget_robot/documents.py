@@ -160,8 +160,15 @@ class Document:
             return f"Pay stub: {self.paystub.employer} {self.paystub.pay_date}, net {self.paystub.net:,.2f}."
         if self.kind == INVESTMENT and self.statements:
             st = self.statements[0]
-            held = f", {len(st.holdings)} holding(s)" if st.holdings else ""
-            return f"Investment statement: value {st.balance or 0:,.2f} on {st.balance_date}{held}."
+            held = sum(len(s.holdings) for s in self.statements)
+            held_text = f", {held} holding(s)" if held else ""
+            if len(self.statements) > 1:
+                total = sum((s.balance or Decimal(0) for s in self.statements), Decimal(0))
+                return (
+                    f"Investment statement: {len(self.statements)} accounts, value {total:,.2f} on "
+                    f"{st.balance_date}{held_text}."
+                )
+            return f"Investment statement: value {st.balance or 0:,.2f} on {st.balance_date}{held_text}."
         return ""
 
 
@@ -232,22 +239,27 @@ _HOLDING = _obj(
         "value": _NUM,
         "cost_basis": _NUM_OR_NULL,
         "security_type": {"type": "string", "enum": ["stock", "fund", "bond", "cash", "option", "other"]},
+        "account_last4": {"type": "string", "description": "last 4 of the account it's listed under; may be empty"},
     }
 )
 HOLDINGS_SCHEMA = _obj({"holdings": {"type": "array", "items": _HOLDING}})
+_ACCOUNT_PART: dict[str, Any] = {
+    "account_last4": _STR,
+    "account_type": {"type": "string", "enum": INVESTMENT_TYPES},
+    "beginning_value": _NUM_OR_NULL,
+    "ending_value": _NUM,
+    "contributions": _NUM_OR_NULL,
+    "withdrawals": _NUM_OR_NULL,
+    "income": _NUM_OR_NULL,
+    "fees": _NUM_OR_NULL,
+    "holdings": {"type": "array", "items": _HOLDING},
+}
 INVESTMENT_SCHEMA = _obj(
     {
-        "account_last4": _STR,
-        "account_type": {"type": "string", "enum": INVESTMENT_TYPES},
+        **_ACCOUNT_PART,
         "period_start": _DATE,
         "period_end": _DATE,
-        "beginning_value": _NUM_OR_NULL,
-        "ending_value": _NUM,
-        "contributions": _NUM_OR_NULL,
-        "withdrawals": _NUM_OR_NULL,
-        "income": _NUM_OR_NULL,
-        "fees": _NUM_OR_NULL,
-        "holdings": {"type": "array", "items": _HOLDING},
+        "other_accounts": {"type": "array", "items": _obj(_ACCOUNT_PART)},
     }
 )
 HOLDINGS_RULES = """List every position the account holds at the end of the period, once each, from the holdings or
@@ -255,7 +267,11 @@ positions section: symbol, name, quantity, price, market value, and cost basis w
 market or sweep balances as positions (symbol Cash if they have no ticker). Skip subtotal and total lines.
 contributions, withdrawals, income (dividends, interest, capital gain distributions) and fees are this period's
 totals from the account summary, as positive numbers, or null if the statement doesn't show them. beginning_value is
-the account's total value at the start of the period (beginning balance), or null if not shown."""
+the account's total value at the start of the period (beginning balance), or null if not shown.
+Some statements cover several accounts (say a Traditional IRA and a Roth IRA): describe the first account in the
+top-level fields and each other account that has a value or activity in other_accounts, each with its own values,
+totals and holdings, and give every holding the last 4 of the account it belongs to. Where an account shows two
+numbers (the firm's and a custodian's), use the same kind of number for every account."""
 VALUE_TOLERANCE = Decimal("0.002")  # holdings may be rounded to the dollar; their sum must be this close
 
 SYSTEM = (
@@ -498,8 +514,10 @@ class DocumentReader:
         end = _date(a.get("period_end"))
         if end is None:
             raise CheckFailed("The statement end date is missing.")
-        value = _money(a.get("ending_value"), "The ending value")
-        raw = list(a.get("holdings") or [])
+        period_start = _date(a.get("period_start"))
+        parts: list[dict[str, Any]] = [a] + [o for o in a.get("other_accounts") or [] if isinstance(o, dict)]
+        last4s = [_last4(p.get("account_last4")) for p in parts]
+        raw: list[list[Any]] = [list(p.get("holdings") or []) for p in parts]
         for start, chunk in chunks[1:]:
             more = self._ask(
                 llm,
@@ -507,8 +525,32 @@ class DocumentReader:
                 f"pages only, or none.\n{HOLDINGS_RULES}{feedback}\n\n" + _text_block(chunk, start),
                 HOLDINGS_SCHEMA,
             )
-            raw += list(more.get("holdings") or [])
+            raw[0] += list(more.get("holdings") or [])
+        if len(parts) > 1:
+            # A holding listed under another account's last 4 belongs to that account.
+            routed: list[list[Any]] = [[] for _ in parts]
+            for i, items in enumerate(raw):
+                for h in items:
+                    tag = _last4(h.get("account_last4")) if isinstance(h, dict) else ""
+                    routed[last4s.index(tag) if tag and tag in last4s else i].append(h)
+            raw = routed
+        statements = [
+            self._investment_statement(institution, part, raw[i], period_start, end) for i, part in enumerate(parts)
+        ]
+        if len({s.account.key for s in statements}) != len(statements):
+            raise CheckFailed("Two of the statement's accounts have the same type and last 4.")
+        return Document(kind=INVESTMENT, statements=statements)
+
+    def _investment_statement(
+        self, institution: str, a: dict[str, Any], raw: list[Any], period_start: dt.date | None, end: dt.date
+    ) -> Statement:
+        value = _money(a.get("ending_value"), "The ending value")
         holdings = self._holdings(raw)
+        acct_type = str(a.get("account_type") or "")
+        acct_type = acct_type if acct_type in INVESTMENT_TYPES and acct_type != "other" else "Investment"
+        if acct_type[:1].islower():
+            acct_type = acct_type.capitalize()
+        account = Account(institution=institution, last4=_last4(a.get("account_last4")), type=acct_type)
         if holdings:
             total = sum((h.value for h in holdings), Decimal(0))
             if abs(total - value) > max(Decimal(1), abs(value) * VALUE_TOLERANCE):
@@ -516,12 +558,6 @@ class DocumentReader:
                     f"The {len(holdings)} holdings add up to {total:,.2f}, but the account's total value is "
                     f"{value:,.2f}."
                 )
-        acct_type = str(a.get("account_type") or "")
-        acct_type = acct_type if acct_type in INVESTMENT_TYPES and acct_type != "other" else "Investment"
-        if acct_type[:1].islower():
-            acct_type = acct_type.capitalize()
-        account = Account(institution=institution, last4=_last4(a.get("account_last4")), type=acct_type)
-        period_start = _date(a.get("period_start"))
         beginning = _money_or_none(a.get("beginning_value"))
         st = Statement(
             account=account,
@@ -556,7 +592,7 @@ class DocumentReader:
                         account_key=account.key,
                     )
                 )
-        return Document(kind=INVESTMENT, statements=[st])
+        return st
 
     @staticmethod
     def _holdings(raw: list[Any]) -> list[Holding]:
