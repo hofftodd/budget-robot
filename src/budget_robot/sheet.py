@@ -820,7 +820,9 @@ class Book:
             }
             row_number = self.store.append(schema.ACCOUNTS, [row])
             # With its row number, so a later file in the same poll can update its balance.
-            known[account.key] = Record(row_number or -1, {k: str(cell_value(v)) for k, v in row.items()})
+            # A row number below 2 would be the header row: never update by it.
+            row_ref = row_number if row_number >= 2 else -1
+            known[account.key] = Record(row_ref, {k: str(cell_value(v)) for k, v in row.items()})
             return
         if balance is None or balance_date is None or rec.row < 0:
             return
