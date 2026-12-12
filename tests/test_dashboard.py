@@ -207,4 +207,7 @@ def test_home_value_counts_in_the_tiles(filled):
     grid = cells(store)
     assert grid["B5"] == pytest.approx(before + 450000)
     assert grid["B6"].endswith("; $450,000 of it property")
+    # The home is counted for the first time this month, so it isn't shown as a gain.
+    assert "(new accounts not counted as a gain)" in grid["B6"]
+    assert not grid["B6"].startswith("Up $450,000")
     assert "Our home" in grid.values()

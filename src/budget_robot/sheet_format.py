@@ -140,6 +140,7 @@ WIDTHS = {
     "action": 110,
     "flow": 100,
     "estimated": 240,
+    "new_accounts": 240,
 }
 DEFAULT_WIDTH = 115
 
