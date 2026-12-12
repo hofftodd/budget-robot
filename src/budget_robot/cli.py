@@ -49,6 +49,7 @@ def _connect(settings: Settings, create_sheet: bool = False):  # type: ignore[no
     if recleaned:
         log.info("Tidied the payee name on %d transaction(s)", recleaned)
     pipeline = Pipeline(drive, book, folders, assistant=_assistant(settings, book), reader=_reader(settings, book))
+    pipeline.add_paystub_deductions()  # pay stubs imported before this existed, or since a Rules change
     pipeline.refresh_reports()  # Net worth and the Dashboard, so changes to how they're built show at once
     book.restyle()  # after the reports, so a column they just added gets its format
     return pipeline, sheet_id, folders

@@ -173,7 +173,13 @@ through OCR first), asks the model what the document is, then asks for its numbe
   marked `paid`; if the payment's payee names the provider and has no category yet, it gets the bill's category and
   an exact rule (created by `bill`) so later payments are categorized without the bill.
 - **Pay stubs** go to the **Paystubs** tab once gross minus taxes and deductions equals net. The deposit is marked
-  `Income / Paycheck`.
+  `Income / Paycheck`. Insurance taken out of your pay (medical, dental, vision, life, AD&D, disability, ID theft,
+  ...) never reaches the bank, so each such line becomes a spending row in a pretend account, `Pay stub deductions`,
+  with one `Income / Paycheck` row per stub for the same total: spending counts the premiums and the account nets
+  to zero. Taxes, retirement and HSA/FSA lines are left out. Pay stub lines are named however your employer
+  abbreviates them, so add a rule with account `Pay stub deductions` to count a line the defaults miss (pattern
+  = the line's name, e.g. `Health Investme`) or to leave one out (a Transfer category). Runs after every import and
+  when the worker starts.
 - **Investment statements** give the account's value, its holdings (which must add up to that value) and the
   period's contributions, withdrawals, income and fees. See [Investments](#investments).
 - Anything else (tax forms, receipts, letters) goes to `Failed/` with the reason.
@@ -265,6 +271,7 @@ src/budget_robot/
                   invest_table.py (investment positions and activity exports), pdf.py (text and OCR)
   documents.py    reading PDFs with the LLM, and the checks their numbers must pass
   match.py        bills to payments, pay stubs to deposits
+  payroll.py      insurance deducted from pay, as spending
   investments.py  asset classes, net worth by month, contributions to bank transfers
   dashboard.py    the Dashboard tab: tiles, tables, charts
   categorize.py   payee clean-up and rules
