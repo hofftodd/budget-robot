@@ -685,11 +685,12 @@ def requests(
                 "fields": "index,tabColorStyle,gridProperties.hideGridlines,gridProperties.frozenRowCount",
             }
         },
+        # The other tabs follow in schema.TAB_ORDER. Placed front to back, each tab only ever moves left.
         *(
-            # Budget comes right after the Dashboard, the two tabs people open most.
-            [{"updateSheetProperties": {"properties": {"sheetId": budget_id, "index": 1}, "fields": "index"}}]
-            if (budget_id := sheet_ids.get(schema.BUDGET)) is not None and budget_id != sheet_id
-            else []
+            {"updateSheetProperties": {"properties": {"sheetId": tab_id, "index": i}, "fields": "index"}}
+            for i, tab_id in enumerate(
+                (sheet_ids[t] for t in schema.TAB_ORDER if t in sheet_ids and sheet_ids[t] != sheet_id), start=1
+            )
         ),
         {
             "updateDimensionProperties": {
