@@ -49,7 +49,8 @@ def _connect(settings: Settings, create_sheet: bool = False):  # type: ignore[no
     if recleaned:
         log.info("Tidied the payee name on %d transaction(s)", recleaned)
     book.restyle()
-    return Pipeline(drive, book, folders, assistant=_assistant(settings, book)), sheet_id, folders
+    pipeline = Pipeline(drive, book, folders, assistant=_assistant(settings, book), reader=_reader(settings, book))
+    return pipeline, sheet_id, folders
 
 
 def _assistant(settings: Settings, book):  # type: ignore[no-untyped-def]
@@ -75,6 +76,35 @@ def _assistant(settings: Settings, book):  # type: ignore[no-untyped-def]
         min_confidence=settings.llm_confidence,
         llm_per_poll=settings.llm_per_poll,
         research_per_poll=settings.research_per_poll,
+        progress=lambda: _heartbeat(settings),
+    )
+
+
+def _reader(settings: Settings, book):  # type: ignore[no-untyped-def]
+    """The PDF reader, if an LLM server is configured."""
+    from budget_robot.documents import DocumentReader
+    from budget_robot.llm import LLM
+
+    if not settings.llm_url:
+        log.info("No LLM server set: PDFs wait in New/")
+        return None
+
+    def llm(model: str) -> LLM:
+        return LLM(
+            settings.llm_url,
+            settings.llm_api_key,
+            model,
+            settings.llm_pdf_timeout_seconds,
+            settings.llm_pdf_max_tokens,
+        )
+
+    main = llm(settings.llm_pdf_model or settings.llm_model)
+    retry = llm(settings.llm_retry_model) if settings.llm_retry_model else main
+    return DocumentReader(
+        main,
+        retry,
+        categories=book.categories,
+        chunk_chars=settings.pdf_chunk_chars,
         progress=lambda: _heartbeat(settings),
     )
 

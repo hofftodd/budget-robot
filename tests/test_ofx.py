@@ -47,6 +47,6 @@ def test_kinds():
     assert kind_of("x.QBO") == "ofx"
     assert kind_of("x.qfx") == "ofx"
     assert kind_of("x.xls") == "tabular"
-    assert kind_of("x.pdf") == "later"
+    assert kind_of("x.pdf") == "pdf"
     assert kind_of("x.txt") == "unknown"
     assert kind_of("Statement", "application/vnd.google-apps.spreadsheet") == "tabular"

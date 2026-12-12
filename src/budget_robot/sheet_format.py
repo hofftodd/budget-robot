@@ -36,6 +36,8 @@ TAB_COLORS = {
     schema.BUDGET: "#2E8B57",
     schema.SUBSCRIPTIONS: "#7E57C2",
     schema.RESEARCH: "#E0A100",
+    schema.BILLS: "#C2185B",
+    schema.PAYSTUBS: "#00897B",
     schema.CATEGORIES: "#8A94A6",
     schema.RULES: "#8A94A6",
     schema.ACCOUNTS: "#8A94A6",
@@ -53,6 +55,13 @@ MONEY_COLUMNS = {
     "yearly_cost",
     "min_amount",
     "max_amount",
+    "amount_due",
+    "gross",
+    "taxes",
+    "deductions",
+    "net",
+    "ytd_gross",
+    "ytd_net",
 }
 MONEY_WHOLE_COLUMNS = {
     "monthly_target",
@@ -63,11 +72,12 @@ MONEY_WHOLE_COLUMNS = {
     "remaining_this_month",
     "national_avg_monthly",
 }
-DATE_COLUMNS = {"date", "balance_date", "first_charge", "last_charge", "next_expected"}
+DATE_COLUMNS = {"date", "balance_date", "first_charge", "last_charge", "next_expected", "bill_date", "due_date"}
+DATE_COLUMNS |= {"paid_on", "pay_date", "deposited_on", "period_start", "period_end"}
 DATETIME_COLUMNS = {"imported_at", "updated_at", "searched_at"}
 PERCENT_COLUMNS = {"your_share", "national_share"}
 CENTER_COLUMNS = {"status", "cadence", "match_type", "kind", "negate", "last4", "transactions", "charges", "decision"}
-WRAP_COLUMNS = {"reason", "notes", "flags"}
+WRAP_COLUMNS = {"reason", "notes", "flags", "details"}
 
 WIDTHS = {
     "payee": 230,
@@ -78,6 +88,9 @@ WIDTHS = {
     "suggested_category": 170,
     "suggested_subcategory": 200,
     "account": 220,
+    "provider": 200,
+    "employer": 200,
+    "details": 320,
     "notes": 220,
     "reason": 340,
     "sources": 240,
@@ -104,6 +117,8 @@ INPUT_COLUMNS = {
     schema.SUBSCRIPTIONS: ["decision", "notes"],
     schema.RESEARCH: ["suggested_category", "suggested_subcategory", "decision"],
     schema.ACCOUNTS: ["account"],
+    schema.BILLS: ["notes"],
+    schema.PAYSTUBS: ["notes"],
     schema.PROFILES: ["account", "negate"],
 }
 
@@ -113,6 +128,8 @@ HIDDEN = {
     schema.SUBSCRIPTIONS: ["key"],
     schema.RESEARCH: ["key"],
     schema.ACCOUNTS: ["key"],
+    schema.BILLS: ["transaction_id", "key"],
+    schema.PAYSTUBS: ["transaction_id", "key"],
     schema.IMPORTS: ["file_id", "md5"],
 }
 
@@ -129,7 +146,7 @@ DROPDOWNS: dict[str, dict[str, list[str] | str]] = {
         "match_type": ["exact", "starts with", "contains", "regex"],
         "category": "categories",
         "subcategory": "subcategories",
-        "created_by": ["you", "research", "correction"],
+        "created_by": ["you", "research", "correction", "bill", "pay stub"],
     },
     schema.CATEGORIES: {"kind": ["expense", "income", "transfer"]},
     schema.PROFILES: {"negate": ["TRUE", "FALSE"]},
@@ -148,7 +165,14 @@ DROPDOWNS: dict[str, dict[str, list[str] | str]] = {
     },
 }
 
-FILTERED_TABS = {schema.TRANSACTIONS, schema.SUBSCRIPTIONS, schema.RESEARCH, schema.RULES}
+FILTERED_TABS = {
+    schema.TRANSACTIONS,
+    schema.SUBSCRIPTIONS,
+    schema.BILLS,
+    schema.PAYSTUBS,
+    schema.RESEARCH,
+    schema.RULES,
+}
 
 
 def _col_range(sheet_id: int, j: int, start_row: int = 1) -> dict[str, int]:
@@ -395,6 +419,12 @@ def _highlights(tab: str, col: dict[str, int], sheet_id: int, n: int) -> list[Re
         if "status" in col:
             s = _letter(col, "status")
             reqs.append(_rule_for_row(sheet_id, n, f'=OR(${s}2="missed",${s}2="no longer seen")', "#EEF0F3"))
+    elif tab in (schema.BILLS, schema.PAYSTUBS) and "status" in col:
+        s = _letter(col, "status")
+        reqs.append(_rule_for_row(sheet_id, n, f'=OR(${s}2="paid",${s}2="deposited")', GOOD_BG))
+        if tab == schema.BILLS and "due_date" in col:
+            d = _letter(col, "due_date")
+            reqs.append(_rule_for_row(sheet_id, n, f'=AND(${s}2="unpaid",${d}2<>"",${d}2<TODAY())', BAD_BG))
     elif tab == schema.RESEARCH and "status" in col:
         s = _letter(col, "status")
         reqs.append(_rule_for_row(sheet_id, n, f'=${s}2="applied"', GOOD_BG))

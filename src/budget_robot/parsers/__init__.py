@@ -6,7 +6,7 @@ from pathlib import PurePath
 
 OFX_EXTENSIONS = {".ofx", ".qfx", ".qbo"}
 TABULAR_EXTENSIONS = {".csv", ".xlsx", ".xls"}
-LATER_EXTENSIONS = {".pdf"}  # PDF support arrives in Phase 3
+PDF_EXTENSIONS = {".pdf"}
 
 
 class ParseError(Exception):
@@ -14,7 +14,7 @@ class ParseError(Exception):
 
 
 def kind_of(name: str, mime_type: str = "") -> str:
-    """Return "ofx", "tabular", "later" or "unknown" for a file name (and Drive MIME type)."""
+    """Return "ofx", "tabular", "pdf" or "unknown" for a file name (and Drive MIME type)."""
     if mime_type == "application/vnd.google-apps.spreadsheet":
         return "tabular"
     ext = PurePath(name).suffix.lower()
@@ -22,6 +22,6 @@ def kind_of(name: str, mime_type: str = "") -> str:
         return "ofx"
     if ext in TABULAR_EXTENSIONS:
         return "tabular"
-    if ext in LATER_EXTENSIONS:
-        return "later"
+    if ext in PDF_EXTENSIONS or mime_type == "application/pdf":
+        return "pdf"
     return "unknown"

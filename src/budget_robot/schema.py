@@ -15,6 +15,8 @@ IMPORTS = "Imports"
 PROFILES = "Profiles"
 SUBSCRIPTIONS = "Subscriptions"
 RESEARCH = "Research"
+BILLS = "Bills"
+PAYSTUBS = "Paystubs"
 
 TABS: dict[str, list[str]] = {
     TRANSACTIONS: [
@@ -106,11 +108,63 @@ TABS: dict[str, list[str]] = {
         "searched_at",
         "key",
     ],
+    # Read from PDFs. Each is matched to its payment or deposit in Transactions when that arrives.
+    BILLS: [
+        "provider",
+        "bill_date",
+        "due_date",
+        "amount_due",
+        "status",
+        "paid_on",
+        "category",
+        "subcategory",
+        "usage",
+        "period_start",
+        "period_end",
+        "last4",
+        "notes",
+        "transaction_id",
+        "source_file",
+        "imported_at",
+        "key",
+    ],
+    PAYSTUBS: [
+        "employer",
+        "pay_date",
+        "gross",
+        "taxes",
+        "deductions",
+        "net",
+        "status",
+        "deposited_on",
+        "ytd_gross",
+        "ytd_net",
+        "details",
+        "period_start",
+        "period_end",
+        "notes",
+        "transaction_id",
+        "source_file",
+        "imported_at",
+        "key",
+    ],
     PROFILES: ["fingerprint", "name", "account", "institution", "negate", "date_format", "columns", "created_by"],
 }
 
 # Order of tabs in a new Sheet.
-TAB_ORDER = [TRANSACTIONS, BUDGET, SUBSCRIPTIONS, RESEARCH, CATEGORIES, RULES, ACCOUNTS, IMPORTS, PROFILES]
+TAB_ORDER = [
+    TRANSACTIONS,
+    BUDGET,
+    SUBSCRIPTIONS,
+    BILLS,
+    PAYSTUBS,
+    RESEARCH,
+    CATEGORIES,
+    RULES,
+    ACCOUNTS,
+    IMPORTS,
+    PROFILES,
+]
 
 # Default categories: (category, subcategory, kind). kind is expense, income or transfer; the Budget tab gets one
 # row per expense category. The groups follow the U.S. Bureau of Labor Statistics Consumer Expenditure Survey, so
@@ -229,6 +283,9 @@ LABELS: dict[str, str] = {
     "suggested_subcategory": "Suggested subcategory",
     "transactions": "Transactions",
     "rows_added": "Rows added",
+    "transaction_id": "Transaction ID",
+    "ytd_gross": "YTD gross",
+    "ytd_net": "YTD net",
 }
 
 

@@ -3,7 +3,7 @@ FROM python:3.12-slim
 
 COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /usr/local/bin/uv
 
-# Tesseract and ocrmypdf are for scanned PDFs (Phase 3); installed now so the image doesn't change shape later.
+# Tesseract and ocrmypdf add a text layer to scanned PDFs before the LLM reads them.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends tesseract-ocr ocrmypdf ca-certificates tzdata \
     && rm -rf /var/lib/apt/lists/*
