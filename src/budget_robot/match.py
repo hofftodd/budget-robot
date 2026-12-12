@@ -21,6 +21,7 @@ from typing import Any
 from budget_robot import schema
 from budget_robot.categorize import STATUS_AUTO, STATUS_REVIEWED, to_decimal
 from budget_robot.documents import BILL_PAID, BILL_UNPAID, STUB_DEPOSITED, STUB_WAITING
+from budget_robot.payroll import PAYROLL_ACCOUNT
 from budget_robot.sheet import Book, Record, parse_sheet_date
 
 _GENERIC = {
@@ -77,6 +78,8 @@ def match_documents(book: Book) -> MatchResult:
         date, amount = parse_sheet_date(r.get("date")), to_decimal(r.get("amount"))
         if date is None or amount is None or r.get("transfer_id") or not r.get("id") or r.get("id") in claimed:
             continue
+        if r.get("account") == PAYROLL_ACCOUNT:
+            continue  # made from pay stubs; never a bill's payment or a stub's deposit
         txns.append(_Txn(r, date, amount))
 
     bill_updates: list[tuple[int, dict[str, Any]]] = []

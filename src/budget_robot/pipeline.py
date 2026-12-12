@@ -7,7 +7,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from budget_robot import parsers
+from budget_robot import parsers, payroll, schema
 from budget_robot.categorize import STATUS_REVIEWED, Rule, categorize, clean_payee, to_decimal
 from budget_robot.documents import STATEMENT_TOTAL, Document, DocumentReader
 from budget_robot.drive import Drive, DriveFile, Folders
@@ -47,6 +47,7 @@ class RunResult:
     files: list[FileResult] = field(default_factory=list)
     assist: AssistResult | None = None
     matched: MatchResult | None = None
+    deductions: int = 0  # rows added for insurance deducted from pay
 
     @property
     def summary(self) -> str:
@@ -62,6 +63,8 @@ class RunResult:
         m = self.matched
         if m is not None and (m.bills or m.paystubs):
             text += f"; matched {m.bills} bill(s) and {m.paystubs} pay stub(s) to transactions"
+        if self.deductions:
+            text += f"; {self.deductions} row(s) for insurance deducted from pay"
         a = self.assist
         if a is not None and (a.applied_by_llm or a.queued or a.accepted or a.errors):
             text += (
@@ -166,6 +169,7 @@ class Pipeline:
         if any(fr.status == "imported" for fr in result.files):
             # A bill can arrive before or after its payment, so look again whenever anything new came in.
             result.matched = match_documents(self.book)
+            result.deductions = self.add_paystub_deductions()
         if any(fr.rows_added for fr in result.files) or (result.matched and result.matched.categorized):
             self.refresh_subscriptions()
         if manual_changed or any(fr.status == "imported" for fr in result.files):
@@ -193,9 +197,36 @@ class Pipeline:
         except Exception:  # a report must never stop an import
             log.warning("Couldn't rebuild Net worth or the Dashboard", exc_info=True)
 
+    def add_paystub_deductions(self) -> int:
+        """Add pay stubs' insurance deductions as spending (see payroll.py). Returns how many rows were added."""
+        try:
+            existing = {
+                r.get("id"): (r.row, to_decimal(r.get("amount"))) for r in self.book.transactions() if r.get("id")
+            }
+            p = payroll.plan(
+                self.book.store.read(schema.PAYSTUBS),
+                self.book.rules(),
+                self.book.categories(),
+                {tid: amount for tid, (_, amount) in existing.items()},
+            )
+            self.book.add_transactions(p.new, self.now())
+            self.book.store.update(
+                schema.TRANSACTIONS, [(existing[tid][0], {"amount": amount}) for tid, amount in p.withheld_updates]
+            )
+        except Exception:  # pay stub extras must never stop an import
+            log.warning("Couldn't add insurance deductions from pay stubs", exc_info=True)
+            return 0
+        if p.new:
+            log.info("Added %d row(s) for insurance deducted from pay", len(p.new))
+        return len(p.new)
+
     def refresh_subscriptions(self) -> int:
         """Rebuild the Subscriptions tab from every transaction in the Sheet. Returns how many were found."""
-        txns = [t for t in (_existing_transaction(r) for r in self.book.transactions()) if t is not None]
+        txns = [
+            t
+            for t in (_existing_transaction(r) for r in self.book.transactions())
+            if t is not None and t.account != payroll.PAYROLL_ACCOUNT  # premiums from pay aren't subscriptions
+        ]
         found = find_recurring(txns)
         self.book.write_subscriptions(found)
         return len(found)
