@@ -199,23 +199,25 @@ TABS: dict[str, list[str]] = {
     NET_WORTH: ["month", "cash", "investments", "retirement", "property", "debts", "net_worth", "change", "estimated"],
 }
 
-# Order of tabs in a new Sheet.
+# Order of the tabs, most useful first: the ones people read or type into, then the worker's working data.
+# The Dashboard, added later, goes before them all; the worker puts the tabs back in this order each time it
+# rebuilds the Dashboard (dashboard.requests). Tabs of your own go after these.
 TAB_ORDER = [
-    TRANSACTIONS,
     BUDGET,
     SUBSCRIPTIONS,
+    HOLDINGS,
+    NET_WORTH,
     BILLS,
     PAYSTUBS,
-    HOLDINGS,
     INVESTMENTS,
-    NET_WORTH,
-    RESEARCH,
-    CATEGORIES,
-    RULES,
     ACCOUNTS,
+    RESEARCH,
+    RULES,
+    CATEGORIES,
+    TRANSACTIONS,
+    BALANCES,
     IMPORTS,
     PROFILES,
-    BALANCES,
 ]
 
 # Account types (the Accounts tab's type column) and how net worth groups them. Debts count as negative whatever

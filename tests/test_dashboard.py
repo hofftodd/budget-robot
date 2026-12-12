@@ -100,7 +100,7 @@ def test_empty_sheet_explains_itself():
 
 def test_requests(filled):
     _, _, styled = filled
-    ids = {schema.DASHBOARD: 9, schema.NET_WORTH: 4}
+    ids = {schema.DASHBOARD: 9, schema.NET_WORTH: 4, schema.BUDGET: 2, schema.TRANSACTIONS: 0, "Mine": 7}
     reqs = dashboard.requests(styled[0], 9, ids, old_charts=[11, 12], old_bandings=[7], old_protections=[3])
     assert reqs[:4] == [
         {"deleteEmbeddedObject": {"objectId": 11}},
@@ -112,6 +112,12 @@ def test_requests(filled):
     assert protect["warningOnly"] and protect["range"] == {"sheetId": 9}
     props = next(r["updateSheetProperties"]["properties"] for r in reqs if "updateSheetProperties" in r)
     assert props["index"] == 0 and props["gridProperties"]["hideGridlines"]
+    moves = [r["updateSheetProperties"]["properties"] for r in reqs if "updateSheetProperties" in r]
+    # Dashboard, Budget, Net worth, then Transactions near the end; a tab of the user's own isn't moved.
+    assert [(m["sheetId"], m["index"]) for m in moves] == [(9, 0), (2, 1), (4, 2), (0, 3)]
+    few = dashboard.requests(styled[0], 9, {schema.DASHBOARD: 9, schema.NET_WORTH: 4})
+    moves = [r["updateSheetProperties"]["properties"] for r in few if "updateSheetProperties" in r]
+    assert [(m["sheetId"], m["index"]) for m in moves] == [(9, 0), (4, 1)]  # missing tabs leave no gaps
     charts = [r["addChart"]["chart"] for r in reqs if "addChart" in r]
     net = next(c for c in charts if c["spec"]["title"] == "Net worth")
     assert net["spec"]["basicChart"]["chartType"] == "LINE"
