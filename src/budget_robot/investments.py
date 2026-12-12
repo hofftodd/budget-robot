@@ -50,6 +50,7 @@ def guess_asset_class(h: Holding) -> str:
 GROUP_CASH = "cash"
 GROUP_INVESTMENTS = "investments"
 GROUP_RETIREMENT = "retirement"
+GROUP_PROPERTY = "property"
 GROUP_DEBTS = "debts"
 
 
@@ -59,6 +60,8 @@ def group_of(account_type: str, has_holdings: bool = False) -> str:
         return GROUP_DEBTS
     if t in {x.lower() for x in schema.RETIREMENT_TYPES}:
         return GROUP_RETIREMENT
+    if t in {x.lower() for x in schema.PROPERTY_TYPES}:
+        return GROUP_PROPERTY
     if t in {x.lower() for x in schema.INVESTMENT_TYPES} or has_holdings:
         return GROUP_INVESTMENTS
     return GROUP_CASH
@@ -90,7 +93,11 @@ class AccountHistory:
             d0, b0 = max(before, key=lambda x: x[0])
             moved = sum((a for d, a in self.transactions if d0 < d <= day), Decimal(0))
             return self.signed(b0) + moved, False
-        if not self.transactions or not self.snapshots or self.group in (GROUP_INVESTMENTS, GROUP_RETIREMENT):
+        if (
+            not self.transactions
+            or not self.snapshots
+            or self.group in (GROUP_INVESTMENTS, GROUP_RETIREMENT, GROUP_PROPERTY)
+        ):
             return None, False
         if day < min(d for d, _ in self.transactions):
             return None, False
@@ -107,10 +114,11 @@ class NetWorthRow:
     retirement: Decimal
     debts: Decimal
     estimated: list[str]
+    property_value: Decimal = Decimal(0)  # a home, a car: values you type into Accounts
 
     @property
     def net_worth(self) -> Decimal:
-        return self.cash + self.investments + self.retirement + self.debts
+        return self.cash + self.investments + self.retirement + self.property_value + self.debts
 
 
 MAX_MONTHS = 120
@@ -150,13 +158,16 @@ def net_worth_by_month(accounts: Iterable[AccountHistory], today: dt.date) -> li
                 cash=totals[GROUP_CASH],
                 investments=totals[GROUP_INVESTMENTS],
                 retirement=totals[GROUP_RETIREMENT],
+                property_value=totals[GROUP_PROPERTY],
                 debts=totals[GROUP_DEBTS],
                 estimated=sorted(estimated),
             )
         )
         month = _month_end(month) + dt.timedelta(days=1)
     # Leading months where nothing was known yet aren't worth a row.
-    while rows and not any((rows[0].cash, rows[0].investments, rows[0].retirement, rows[0].debts)):
+    while rows and not any(
+        (rows[0].cash, rows[0].investments, rows[0].retirement, rows[0].property_value, rows[0].debts)
+    ):
         rows.pop(0)
     return rows
 
