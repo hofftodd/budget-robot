@@ -203,9 +203,13 @@ def test_pdf_statement_with_two_accounts(env, make_pdf):
             holding("", 500.00, "cash"),
             {**holding("EXBDX", 450.00), "account_last4": "7001"},
         ],
-        other_accounts=[roth],
+        other_accounts=[
+            roth,
+            {**roth, "account_last4": "7002", "beginning_value": 0, "ending_value": 0, "income": None},
+        ],
     )
     doc = DocumentReader(ScriptedLLM(d.INVESTMENT, investment=answer)).read(PAGES)
+    assert len(doc.statements) == 2  # the empty account listed at $0 isn't one worth adding
     ira, roth_st = doc.statements
     assert (ira.account.type, ira.account.last4, ira.balance, len(ira.holdings)) == ("IRA", "4321", D("1500.00"), 2)
     assert (roth_st.account.type, roth_st.account.last4, roth_st.balance) == ("Roth IRA", "7001", D("450.00"))
@@ -636,6 +640,26 @@ def test_pdf_totals_only_when_no_export_covers_the_period(fixture_bytes, make_pd
         ("statement total", "income", "2.5"),
     ]
     assert len(rows(alone, schema.HOLDINGS)) == 2
+
+    # The export arriving after the PDF: the totals are set aside, so nothing counts twice.
+    later = run(with_export=False)
+    later_book = Book(later)
+    later.append(
+        schema.INVESTMENTS,
+        [
+            {
+                "date": "2026-12-05",
+                "account": rows(later, schema.INVESTMENTS)[0]["account"],
+                "action": "contribution",
+                "flow": "contribution",
+                "amount": "100",
+                "id": "iexample",
+            }
+        ],
+    )
+    assert later_book.supersede_statement_totals() == 2
+    assert [a["flow"] for a in rows(later, schema.INVESTMENTS)] == ["other", "other", "contribution"]
+    assert later_book.supersede_statement_totals() == 0
 
     both = run(with_export=True)
     acts = rows(both, schema.INVESTMENTS)
