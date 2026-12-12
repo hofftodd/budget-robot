@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from budget_robot import schema
+from budget_robot.models import FLOWS
 
 Request = dict[str, Any]
 
@@ -38,6 +39,10 @@ TAB_COLORS = {
     schema.RESEARCH: "#E0A100",
     schema.BILLS: "#C2185B",
     schema.PAYSTUBS: "#00897B",
+    schema.HOLDINGS: "#3949AB",
+    schema.INVESTMENTS: "#5C6BC0",
+    schema.NET_WORTH: "#1F3A5F",
+    schema.BALANCES: "#8A94A6",
     schema.CATEGORIES: "#8A94A6",
     schema.RULES: "#8A94A6",
     schema.ACCOUNTS: "#8A94A6",
@@ -62,8 +67,18 @@ MONEY_COLUMNS = {
     "net",
     "ytd_gross",
     "ytd_net",
+    "price",
+    "value",
+    "cost_basis",
+    "gain",
 }
 MONEY_WHOLE_COLUMNS = {
+    "cash",
+    "investments",
+    "retirement",
+    "debts",
+    "net_worth",
+    "change",
     "monthly_target",
     "this_month",
     "last_month",
@@ -73,10 +88,12 @@ MONEY_WHOLE_COLUMNS = {
     "national_avg_monthly",
 }
 DATE_COLUMNS = {"date", "balance_date", "first_charge", "last_charge", "next_expected", "bill_date", "due_date"}
-DATE_COLUMNS |= {"paid_on", "pay_date", "deposited_on", "period_start", "period_end"}
+DATE_COLUMNS |= {"paid_on", "pay_date", "deposited_on", "period_start", "period_end", "as_of"}
 DATETIME_COLUMNS = {"imported_at", "updated_at", "searched_at"}
 PERCENT_COLUMNS = {"your_share", "national_share"}
 CENTER_COLUMNS = {"status", "cadence", "match_type", "kind", "negate", "last4", "transactions", "charges", "decision"}
+CENTER_COLUMNS |= {"symbol", "action", "flow", "source"}
+QUANTITY_COLUMNS = {"quantity"}
 WRAP_COLUMNS = {"reason", "notes", "flags", "details"}
 
 WIDTHS = {
@@ -107,6 +124,14 @@ WIDTHS = {
     "month": 80,
     "id": 90,
     "key": 160,
+    "symbol": 80,
+    "security": 240,
+    "description": 260,
+    "asset_class": 150,
+    "security_type": 100,
+    "action": 110,
+    "flow": 100,
+    "estimated": 240,
 }
 DEFAULT_WIDTH = 115
 
@@ -116,7 +141,9 @@ INPUT_COLUMNS = {
     schema.BUDGET: ["monthly_target"],
     schema.SUBSCRIPTIONS: ["decision", "notes"],
     schema.RESEARCH: ["suggested_category", "suggested_subcategory", "decision"],
-    schema.ACCOUNTS: ["account"],
+    schema.ACCOUNTS: ["account", "type"],
+    schema.HOLDINGS: ["asset_class"],
+    schema.INVESTMENTS: ["notes"],
     schema.BILLS: ["notes"],
     schema.PAYSTUBS: ["notes"],
     schema.PROFILES: ["account", "negate"],
@@ -131,9 +158,13 @@ HIDDEN = {
     schema.BILLS: ["transaction_id", "key"],
     schema.PAYSTUBS: ["transaction_id", "key"],
     schema.IMPORTS: ["file_id", "md5"],
+    schema.HOLDINGS: ["account_key", "key"],
+    schema.INVESTMENTS: ["transaction_id", "id"],
+    schema.BALANCES: ["account_key", "key"],
 }
 
 STATUS_VALUES = ["auto", "needs review", "reviewed"]
+ASSET_CLASSES = ["US stocks", "International stocks", "Bonds", "Cash", "Target date", "Real estate", "Other"]
 DROPDOWNS: dict[str, dict[str, list[str] | str]] = {
     schema.TRANSACTIONS: {"category": "categories", "subcategory": "subcategories", "status": STATUS_VALUES},
     schema.SUBSCRIPTIONS: {"decision": ["keep", "cancel", "review", "cancelled"]},
@@ -150,19 +181,9 @@ DROPDOWNS: dict[str, dict[str, list[str] | str]] = {
     },
     schema.CATEGORIES: {"kind": ["expense", "income", "transfer"]},
     schema.PROFILES: {"negate": ["TRUE", "FALSE"]},
-    schema.ACCOUNTS: {
-        "type": [
-            "Checking",
-            "Savings",
-            "Money market",
-            "CD",
-            "Credit line",
-            "Credit card",
-            "Investment",
-            "Loan",
-            "Other",
-        ]
-    },
+    schema.ACCOUNTS: {"type": schema.ACCOUNT_TYPES},
+    schema.HOLDINGS: {"asset_class": ASSET_CLASSES},
+    schema.INVESTMENTS: {"flow": FLOWS},
 }
 
 FILTERED_TABS = {
@@ -172,6 +193,8 @@ FILTERED_TABS = {
     schema.PAYSTUBS,
     schema.RESEARCH,
     schema.RULES,
+    schema.HOLDINGS,
+    schema.INVESTMENTS,
 }
 
 
@@ -304,6 +327,10 @@ def format_requests(
             fmt["numberFormat"] = {"type": "CURRENCY", "pattern": MONEY}
         elif h in MONEY_WHOLE_COLUMNS:
             fmt["numberFormat"] = {"type": "CURRENCY", "pattern": MONEY_WHOLE}
+        elif h == "month" and tab == schema.NET_WORTH:
+            fmt["numberFormat"] = {"type": "DATE", "pattern": "mmm yyyy"}
+        elif h in QUANTITY_COLUMNS:
+            fmt["numberFormat"] = {"type": "NUMBER", "pattern": "#,##0.####"}
         elif h in DATE_COLUMNS:
             fmt["numberFormat"] = {"type": "DATE", "pattern": "yyyy-mm-dd"}
         elif h in DATETIME_COLUMNS:
@@ -425,6 +452,31 @@ def _highlights(tab: str, col: dict[str, int], sheet_id: int, n: int) -> list[Re
         if tab == schema.BILLS and "due_date" in col:
             d = _letter(col, "due_date")
             reqs.append(_rule_for_row(sheet_id, n, f'=AND(${s}2="unpaid",${d}2<>"",${d}2<TODAY())', BAD_BG))
+    elif tab in (schema.HOLDINGS, schema.NET_WORTH, schema.INVESTMENTS):
+        red = {"textFormat": {"foregroundColor": rgb(RED)}}
+        for h in ("gain", "change", "amount"):
+            if h in col:
+                reqs.append(
+                    _rule_for_column(
+                        sheet_id, col[h], {"type": "NUMBER_GREATER", "values": [{"userEnteredValue": "0"}]}, green
+                    )
+                )
+                reqs.append(
+                    _rule_for_column(
+                        sheet_id, col[h], {"type": "NUMBER_LESS", "values": [{"userEnteredValue": "0"}]}, red
+                    )
+                )
+        if tab == schema.NET_WORTH and "net_worth" in col:
+            reqs.append(
+                _rule_for_column(
+                    sheet_id,
+                    col["net_worth"],
+                    {"type": "NOT_BLANK"},
+                    {"textFormat": {"bold": True}, "backgroundColor": rgb(GOOD_BG)},
+                )
+            )
+        if tab == schema.INVESTMENTS and "flow" in col:
+            reqs.append(_rule_for_row(sheet_id, n, f'=${_letter(col, "flow")}2="trade"', "#F7F8FA"))
     elif tab == schema.RESEARCH and "status" in col:
         s = _letter(col, "status")
         reqs.append(_rule_for_row(sheet_id, n, f'=${s}2="applied"', GOOD_BG))

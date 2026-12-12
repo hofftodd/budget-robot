@@ -17,6 +17,12 @@ SUBSCRIPTIONS = "Subscriptions"
 RESEARCH = "Research"
 BILLS = "Bills"
 PAYSTUBS = "Paystubs"
+HOLDINGS = "Holdings"
+INVESTMENTS = "Investment activity"
+BALANCES = "Balance history"
+NET_WORTH = "Net worth"
+# Built by the worker from the other tabs (formulas, values and charts); it has no header row and isn't in TABS.
+DASHBOARD = "Dashboard"
 
 TABS: dict[str, list[str]] = {
     TRANSACTIONS: [
@@ -149,6 +155,48 @@ TABS: dict[str, list[str]] = {
         "key",
     ],
     PROFILES: ["fingerprint", "name", "account", "institution", "negate", "date_format", "columns", "created_by"],
+    # What each investment account holds, from its newest statement (older rows for that account are replaced).
+    # asset_class is yours to change; it's kept for that symbol when the holdings are replaced.
+    HOLDINGS: [
+        "account",
+        "symbol",
+        "name",
+        "asset_class",
+        "quantity",
+        "price",
+        "value",
+        "cost_basis",
+        "gain",
+        "as_of",
+        "security_type",
+        "source_file",
+        "account_key",
+        "key",
+    ],
+    # Buys, sells, dividends, contributions, withdrawals and fees in investment accounts. flow says how each counts:
+    # contribution and withdrawal are money you moved in or out; income and fee are what the account earned and
+    # cost; trade is a buy or sale inside the account.
+    INVESTMENTS: [
+        "date",
+        "account",
+        "action",
+        "flow",
+        "symbol",
+        "security",
+        "quantity",
+        "price",
+        "amount",
+        "description",
+        "notes",
+        "source_file",
+        "imported_at",
+        "transaction_id",
+        "id",
+    ],
+    # Every balance a statement has shown, so net worth can be drawn over time.
+    BALANCES: ["date", "account", "balance", "source", "account_key", "key"],
+    # Rebuilt from Balance history (and Transactions, between statements) after each import.
+    NET_WORTH: ["month", "cash", "investments", "retirement", "debts", "net_worth", "change", "estimated"],
 }
 
 # Order of tabs in a new Sheet.
@@ -158,13 +206,25 @@ TAB_ORDER = [
     SUBSCRIPTIONS,
     BILLS,
     PAYSTUBS,
+    HOLDINGS,
+    INVESTMENTS,
+    NET_WORTH,
     RESEARCH,
     CATEGORIES,
     RULES,
     ACCOUNTS,
     IMPORTS,
     PROFILES,
+    BALANCES,
 ]
+
+# Account types (the Accounts tab's type column) and how net worth groups them. Debts count as negative whatever
+# sign the bank gives their balance. A type not listed counts as cash, unless the account has holdings.
+CASH_TYPES = ["Checking", "Savings", "Money market", "CD"]
+DEBT_TYPES = ["Credit card", "Credit line", "Loan", "Mortgage"]
+RETIREMENT_TYPES = ["IRA", "Roth IRA", "401(k)", "403(b)", "Pension"]
+INVESTMENT_TYPES = ["Investment", "Brokerage", "HSA", "529"]
+ACCOUNT_TYPES = [*CASH_TYPES, *DEBT_TYPES, *INVESTMENT_TYPES, *RETIREMENT_TYPES, "Other"]
 
 # Default categories: (category, subcategory, kind). kind is expense, income or transfer; the Budget tab gets one
 # row per expense category. The groups follow the U.S. Bureau of Labor Statistics Consumer Expenditure Survey, so
@@ -286,6 +346,14 @@ LABELS: dict[str, str] = {
     "transaction_id": "Transaction ID",
     "ytd_gross": "YTD gross",
     "ytd_net": "YTD net",
+    "asset_class": "Asset class",
+    "cost_basis": "Cost basis",
+    "as_of": "As of",
+    "security_type": "Security type",
+    "account_key": "Account key",
+    "flow": "Counts as",
+    "net_worth": "Net worth",
+    "estimated": "Estimated from transactions",
 }
 
 

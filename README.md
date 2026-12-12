@@ -7,7 +7,7 @@ your financial data never goes to a cloud AI service.
 
 How it's built and why: [ARCHITECTURE.md](ARCHITECTURE.md).
 
-## What Phase 1 does
+## What it does
 
 - Watches `Budget Robot/New/` in your Drive every 5 minutes.
 - Reads **OFX, QFX and QBO** exactly (QBO is OFX under another name), and **CSV, XLSX and XLS**, including the
@@ -24,6 +24,10 @@ How it's built and why: [ARCHITECTURE.md](ARCHITECTURE.md).
 - Reads **PDFs** with your LLM server (see [PDFs](#pdfs) below): bank and card statements become transactions,
   bills go to the **Bills** tab and pay stubs to **Paystubs**, each matched to its payment or deposit. Without an
   LLM server, PDFs wait in `New/`.
+- Reads **investment statements** (see [Investments](#investments) below): what each account holds, its buys,
+  sells, dividends, contributions and fees, and its value over time, which feeds **Net worth**.
+- Keeps a **Dashboard** tab up to date: net worth, cash, investments and debts, this month's spending against your
+  targets, income and spending by month, money in and out of investments, and what needs your attention.
 
 Full account numbers are never stored: only the last 4 digits.
 
@@ -31,17 +35,22 @@ Full account numbers are never stored: only the last 4 digits.
 
 | Tab | What it's for |
 |---|---|
+| Dashboard | The first tab: headline numbers, charts and short tables built from the others. Spending and income follow your category edits at once; net worth and investments refresh after each import. The worker rebuilds it each time, so don't edit it. |
 | Transactions | One row per transaction. Edit `category`, `subcategory` and `notes` freely. Set `status` to `reviewed` once you've checked a row. |
 | Budget | One row per spending category: your `monthly_target`, this month and last month, your 12-month average and a `suggested_target` from it, what's left this month, your share of total spending, and the national average for comparison. |
 | Subscriptions | Every charge that repeats on a schedule (weekly to yearly), rebuilt after each import: typical and latest amount, yearly cost, next expected charge, and flags for *new*, *price increase*, *missed* and *free trial converted*. Fill in `decision` (keep, cancel, review) and `notes`; they're kept when the tab is rebuilt. |
 | Bills | One row per bill read from a PDF: provider, bill and due dates, amount due, usage, category. `status` turns from `unpaid` to `paid` when the payment shows up in Transactions (the exact amount, around the due date), with the date it was paid. Unpaid bills past their due date are highlighted. |
 | Paystubs | One row per pay stub: gross, taxes, deductions, net, year-to-date, and each line in `details`. `status` turns to `deposited` when the net pay arrives. |
+| Holdings | What each investment account holds, from its newest statement: symbol, name, quantity, price, value, cost basis and gain. `asset_class` is a first guess (US stocks, International stocks, Bonds, Cash, Target date...); change it and your choice is kept for that symbol. |
+| Investment activity | Buys, sells, dividends, contributions, withdrawals and fees. `Counts as` says how each counts: `contribution` and `withdrawal` are money you moved in or out, `income` and `fee` what the account earned and cost, `trade` a buy or sale inside the account. |
+| Net worth | One row per month: cash, investments, retirement, debts and net worth, rebuilt after each import. |
 | Research | Suggestions for merchants no rule covers, from your LLM or a web search: suggested category, reason, sources. Type `accept` (edit the category first if you like) to save a rule and fill in those transactions, or `reject`. Used once an LLM server is set. |
 | Categories | Your categories. Add, rename or remove rows. |
 | Rules | `pattern` + `match_type` (`exact`, `starts with`, `contains`, `regex`) → `category`. Optional `min_amount`/`max_amount` (the amount's size) and `account`. The most specific rule wins. |
-| Accounts | Rename an account in the `account` column; later imports use your name. Don't change `key`. |
+| Accounts | Rename an account in the `account` column; later imports use your name. Set `type` (Checking, Credit card, Brokerage, IRA, 401(k)...): Net worth groups accounts by it. Don't change `key`. |
 | Imports | What happened to each file. |
 | Profiles | Spreadsheet layouts. Set `account` for a bank export that has no account column, and `negate` to `TRUE` for exports that show money out as positive. |
+| Balance history | Every balance a statement has shown, per account and day. Net worth is drawn from it. |
 
 The worker finds columns by their header names (ignoring case, spaces and underscores, so `monthly_target` below is
 the **Monthly target** column), so you can add your own columns at the right or reorder them.
@@ -158,7 +167,8 @@ through OCR first), asks the model what the document is, then asks for its numbe
   an exact rule (created by `bill`) so later payments are categorized without the bill.
 - **Pay stubs** go to the **Paystubs** tab once gross minus taxes and deductions equals net. The deposit is marked
   `Income / Paycheck`.
-- **Investment statements** update the account's balance in **Accounts**. Holdings come in Phase 4.
+- **Investment statements** give the account's value, its holdings (which must add up to that value) and the
+  period's contributions, withdrawals, income and fees. See [Investments](#investments).
 - Anything else (tax forms, receipts, letters) goes to `Failed/` with the reason.
 
 If the LLM server is down, a PDF waits in `New/` and is tried at the next poll, three times before it goes to
@@ -174,6 +184,29 @@ are long, so PDFs get their own limits:
 
 and start with the `research` profile: `docker compose --profile research up -d`.
 
+### Investments
+
+Download from each investment firm whatever it offers, oldest first if you're backfilling, and drop it in `New/`:
+
+- **OFX or QFX** (often "Quicken" or "Web Connect" downloads) is best: positions, cash and every transaction with the
+  firm's own ids, so nothing is counted twice. 401(k) contributions (yours and your employer's) are recognised.
+- **CSV or Excel** exports of **positions** (symbol, quantity, value, cost basis) and of **activity** or history
+  (date, action, symbol, amount) are recognised by their column names. A positions export's date is taken from the
+  file ("as of", "downloaded") or its name, else the day it's imported. Exports that don't name the firm are matched
+  to an account already in the Sheet by its last 4 digits.
+- **PDF statements** (with an LLM server): value, holdings and the period's totals. The totals are used only for
+  periods no OFX or CSV activity covers.
+
+Holdings are replaced only by a newer statement of the same account. Contributions and withdrawals are tied to the
+bank transaction that paid them (equal and opposite, within 4 days), which gets the category
+`Savings & investing` (`Retirement` or `Brokerage`), so it isn't counted as spending.
+
+**Net worth** is each account's balance at the end of each month: the newest statement balance on or before that
+day, plus the account's transactions since. Before an account's first statement, a bank or card balance is worked
+back through its transactions (marked in `Estimated from transactions`); investment accounts start at their first
+statement. Debts always count as negative. Set each account's `type` in **Accounts** so it lands in the right group.
+`dashboard` rebuilds Net worth and the Dashboard on demand.
+
 Share the **Budget Robot** folder and the **Budget Robot** Sheet with anyone else in the household as Editor. They
 can drop files into `New/` and edit categories too.
 
@@ -184,6 +217,7 @@ can drop files into `New/` and edit categories too.
 - Check the **Research** tab for suggestions waiting for `accept` or `reject`.
   `retry-research` clears rows that got no suggestion, so they're asked about again.
 - Review the **Subscriptions** tab now and then for services you no longer use (`subscriptions` rebuilds it on demand).
+- The **Dashboard** is the place to start; `dashboard` rebuilds it and Net worth right away.
 - `docker ps` shows the container as unhealthy if no poll has succeeded for 30 minutes (for example, an expired
   sign-in: run `auth` again).
 
@@ -210,11 +244,14 @@ Tests run against in-memory stand-ins for Drive and the Sheet, with fake stateme
 
 ```
 src/budget_robot/
-  cli.py          auth, init, run-once, serve, healthcheck
+  cli.py          auth, init, run-once, serve, dashboard, healthcheck
   pipeline.py     one pass over New/
-  parsers/        ofx.py (OFX/QFX/QBO), tabular.py (CSV/XLSX/XLS + profiles), pdf.py (text and OCR)
+  parsers/        ofx.py (OFX/QFX/QBO, bank and investment), tabular.py (CSV/XLSX/XLS + profiles),
+                  invest_table.py (investment positions and activity exports), pdf.py (text and OCR)
   documents.py    reading PDFs with the LLM, and the checks their numbers must pass
   match.py        bills to payments, pay stubs to deposits
+  investments.py  asset classes, net worth by month, contributions to bank transfers
+  dashboard.py    the Dashboard tab: tiles, tables, charts
   categorize.py   payee clean-up and rules
   transfers.py    pairing transfers between your accounts
   recurring.py    subscriptions and other recurring charges
@@ -233,6 +270,7 @@ src/budget_robot/
 2. **Local LLM** (in progress): your LLM server categorizes what rules don't cover, with web research for merchants
    it doesn't recognise (done); next, your corrections become rules and it proposes profiles for new layouts.
 3. **PDFs** (done): statements, bills and pay stubs, OCR for scans, balance checks, matching to payments.
-4. **Investments and reporting**: holdings, net worth, dashboard charts and monthly summary Docs.
+4. **Investments and reporting** (in progress): holdings, investment activity, net worth and the dashboard (done);
+   next, monthly summary Docs.
 
 Possible later: connecting accounts through an aggregator such as Plaid. See [ARCHITECTURE.md](ARCHITECTURE.md).

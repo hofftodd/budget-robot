@@ -358,9 +358,20 @@ def _cell(row: list[str], idx: int | None) -> str:
     return row[idx]
 
 
-def parse(data: bytes, name: str, profiles: dict[str, Profile]) -> TabularResult:
+def parse(data: bytes, name: str, profiles: dict[str, Profile], today: dt.date | None = None) -> TabularResult:
+    from budget_robot.parsers import invest_table
+
     tables = read_tables(data, name)
     for rows in tables:
+        layout = invest_table.find_layout(rows)
+        if layout is not None:
+            kind, idx, roles_found = layout
+            if kind == "positions":
+                statements = invest_table.parse_positions(rows, idx, roles_found, name, today or dt.date.today())
+            else:
+                statements = invest_table.parse_activity(rows, idx, roles_found, name)
+            if statements:
+                return TabularResult(statements, Profile(fingerprint=fingerprint(rows[idx])), new_profile=False)
         hit = find_header(rows)
         if hit is None:
             # A known profile may name columns these rules don't recognise.

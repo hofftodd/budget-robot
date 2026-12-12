@@ -10,6 +10,8 @@ How Budget Robot is built and why. For setup and day-to-day use, see the [README
 - [What happens to one file](#what-happens-to-one-file)
 - [Reading each format](#reading-each-format)
 - [The Sheet](#the-sheet)
+- [Investments and net worth](#investments-and-net-worth)
+- [Dashboard](#dashboard)
 - [Bills and pay stubs](#bills-and-pay-stubs)
 - [Duplicates and identity](#duplicates-and-identity)
 - [Categorizing](#categorizing)
@@ -46,10 +48,9 @@ How Budget Robot is built and why. For setup and day-to-day use, see the [README
                               Failed/             ◄──move──┤   ┌──────────────────┐
                               Summaries/                   └───┤  worker          │
                                                                │  (this project)  │──► LLM server
-  read, correct,   ◄──────►  Sheet: Transactions, Budget, ◄───┤                  │    (OpenAI-compatible)
-  set targets                 Subscriptions, Research,         │                  │──► SearxNG (optional,
-                              Categories, Rules, Accounts,     └──────────────────┘    same Compose project)
-                              Imports, Profiles
+  read, correct,   ◄──────►  Sheet: Dashboard, Transactions,◄───┤                  │    (OpenAI-compatible)
+  set targets                 Budget, Subscriptions, Holdings, │                  │──► SearxNG (optional,
+                              Net worth, Research, Rules, ...  └──────────────────┘    same Compose project)
 ```
 
 The worker is the only moving part. It makes outgoing connections only: to Google's APIs, to your LLM server, and
@@ -60,13 +61,16 @@ merchant names only. Nothing listens for incoming connections.
 
 | Module | Responsibility |
 |---|---|
-| `cli.py` | Commands: `auth`, `init`, `run-once`, `serve`, `subscriptions`, `set-targets`, `healthcheck` |
+| `cli.py` | Commands: `auth`, `init`, `run-once`, `serve`, `subscriptions`, `set-targets`, `dashboard`, `healthcheck` |
 | `pipeline.py` | One pass over `New/`: read, dedupe, categorize, pair transfers, write, file away |
-| `parsers/ofx.py` | OFX, QFX and QBO (bank and card statements) |
+| `parsers/ofx.py` | OFX, QFX and QBO (bank, card and investment statements) |
 | `parsers/tabular.py` | CSV, XLSX and XLS, with per-layout profiles |
+| `parsers/invest_table.py` | Investment positions and activity exports (CSV, XLSX, XLS) |
 | `parsers/pdf.py` | PDF text by page, with OCR for scanned pages |
 | `documents.py` | Reading PDFs with the LLM: document type, schemas, and the checks answers must pass |
 | `match.py` | Matching bills to payments and pay stubs to deposits |
+| `investments.py` | Asset classes, net worth by month, tying contributions to bank transfers |
+| `dashboard.py` | The Dashboard tab: tiles, tables and charts, and the Sheets requests that style it |
 | `categorize.py` | Payee clean-up and rule matching |
 | `transfers.py` | Pairing transfers between your own accounts |
 | `recurring.py` | Finding subscriptions and other recurring charges |
@@ -106,7 +110,10 @@ aren't closed, and the XML one, often with small errors, so the reader is tolera
 tokenizes tags, treats a tag with a value as a leaf, and closes aggregates on their end tag. It reads bank
 (`STMTRS`) and card (`CCSTMTRS`) statements, the institution, account type, the last 4 digits of the account id,
 each transaction's date, amount, payee, memo and the bank's own id (`FITID`), and the ledger balance. Investment
-statements are noted and skipped until Phase 4.
+statements (`INVSTMTRS`) give positions (`INVPOSLIST`, named from the security list), available cash, and activity:
+buys and sells (trades), dividends, interest, capital gain distributions and reinvestments (income), fees and
+margin interest, and bank-side transfers (contributions and withdrawals). A 401(k) buy with an `INV401KSOURCE` is a
+contribution. The account's value is its positions plus cash.
 
 **CSV, XLSX, XLS.** Every bank lays these out differently. The reader:
 
@@ -138,7 +145,7 @@ built from the document's own numbers:
 | Bank or card statement | opening + transactions = closing (a card's balance is what you owe, so opening − transactions = closing); dates within the period | Transactions, account balance |
 | Pay stub | gross + additions − taxes − deductions = net | Paystubs row |
 | Bill | provider, amount and a bill or due date are readable; category is one of yours | Bills row |
-| Investment statement | end date and total value are readable | Account balance (holdings in Phase 4) |
+| Investment statement | holdings add up to the total value (within 0.2% or $1, for rounding); end date readable | Holdings, account value, period totals |
 
 If a statement adds up only with every sign reversed, the signs are flipped and the import notes it. A failed
 check is sent back once with the difference spelled out (to `llm_retry_model`, if set); a second failure sends
@@ -158,6 +165,11 @@ The Sheet is the store as well as the display. The worker keeps no database of i
 | Subscriptions | Recurring charges, with your keep/cancel decision and notes |
 | Bills | Bills read from PDFs: provider, dates, amount due, usage, category, status (`unpaid`, `paid`, `nothing due`), date paid |
 | Paystubs | Pay stubs: gross, taxes, deductions, net, year-to-date, line items, status (`not seen yet`, `deposited`) |
+| Dashboard | Headline numbers, charts and tables built from the other tabs (see [Dashboard](#dashboard)) |
+| Holdings | Each investment account's positions from its newest statement, with asset class |
+| Investment activity | Buys, sells, income, contributions, withdrawals and fees, with how each counts (`flow`) |
+| Net worth | Cash, investments, retirement, debts and net worth by month |
+| Balance history | Every statement balance, per account and day |
 | Budget | One row per spending category: target, this month, last month, 12-month average, suggested target, remaining, your share, national benchmark |
 | Categories | Category, subcategory, kind (expense, income, transfer) |
 | Rules | Pattern, match type, category, subcategory, amount limits, account |
@@ -169,6 +181,43 @@ Columns are found by header name, never by position, so you can add your own col
 written with `USER_ENTERED`, so dates and numbers are real values; every text value goes through
 `sheet.cell_value`, which prefixes anything starting with `=`, `+`, `-` or `@` so a payee name can never become a
 formula. `ai_category` keeps the category the system chose, which is how corrections will be detected in Phase 2.
+
+**Investment exports (CSV, XLSX, XLS).** Before looking for a bank layout, each table is checked for an
+investment one by column names: *positions* (a symbol and a value, no date column) or *activity* (a date, an
+action, a symbol or quantity, and an amount). Bank exports have no symbol or quantity column, so they're never
+mistaken for these. Activity text is classified by keywords (bought, sold, dividend, reinvestment, fee,
+contribution, transfer...); a reinvestment shown as a purchase is a trade, because its dividend row already counted
+the income. The positions date comes from text around the table ("Date downloaded ..."), then the file name, then
+the import day. These exports rarely name the firm, so their account (`source` = `export`) is matched to one already
+in the Sheet by last 4 digits, as PDFs are.
+
+## Investments and net worth
+
+- **Holdings** keeps the newest statement's positions per account; an older statement doesn't replace them. The
+  asset class is guessed from the security's type and name and can be changed; the choice follows the symbol.
+- **Investment activity** rows have stable ids like transactions (`FITID` or a hash), so overlapping statements and
+  exports don't double up. A PDF's period totals (`statement total`) are added only when no OFX or CSV activity
+  covers that account and period.
+- **Contributions and withdrawals** are paired with a bank transaction of equal and opposite amount in another
+  account within 4 days; the bank row gets `Savings & investing` / `Retirement` or `Brokerage` (a transfer-kind
+  category, so not spending) unless you've reviewed it.
+- **Balance history** records every balance a statement shows (once per account and day). **Net worth** is rebuilt
+  from it after each import: for each month end, each account's newest balance on or before that day plus its
+  transactions since. Before the first statement, a cash or card account is worked back through its transactions,
+  but not past its first one, and the month notes which accounts were estimated. Investment accounts move with the
+  market, so they start at their first statement and are carried between statements. Accounts are grouped by their
+  `type` in Accounts (cash, investments, retirement, debts); debts count as negative whatever sign the bank uses.
+
+## Dashboard
+
+The first tab, rebuilt at start and after each import (one values write and one batch of formatting requests):
+tiles for net worth, cash, investments and debts (values from Net worth) and for this month's spending, budget
+left, income and the 12-month savings rate (formulas); spending this month against targets (a `SORT(FILTER())` over
+Budget); income and spending for 12 months (`SUMPRODUCT` over Transactions, leaving out transfer-kind categories);
+net worth over time; value by asset class; accounts with balances; money in and out of investments by month
+(`SUMIFS` over Investment activity); and counts that need attention (rows to review, unpaid bills, subscriptions).
+Five charts sit above their tables. Formula columns are found from each tab's header row when the tab is built.
+The tab's old charts, banding and merges are removed first, so it's always exactly what the code draws.
 
 ## Bills and pay stubs
 
@@ -369,8 +418,8 @@ payee and joins the examples shown to the model.
 **Phase 3: PDFs** (built). Statements, bills and pay stubs as described [above](#reading-each-format), with
 [matching](#bills-and-pay-stubs) to payments and deposits.
 
-**Phase 4: investments and reporting.** Holdings snapshots and investment activity, net worth over time, a dashboard
-tab with charts, and a monthly summary written as a Google Doc in `Summaries/`.
+**Phase 4: investments and reporting.** Built: holdings, investment activity, net worth over time and the dashboard
+([above](#investments-and-net-worth)). Still to come: a monthly summary written as a Google Doc in `Summaries/`.
 
 **Possible later: account aggregation.** A service such as Plaid could feed bank, card and investment transactions
 directly, into the same pipeline from the dedupe step on. Each account would be set to one source, aggregator or

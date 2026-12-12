@@ -27,6 +27,7 @@ class ScriptedLLM:
             id(d.BILL_SCHEMA): "bill",
             id(d.PAYSTUB_SCHEMA): "paystub",
             id(d.INVESTMENT_SCHEMA): "investment",
+            id(d.HOLDINGS_SCHEMA): "holdings",
         }[id(schema)]
         queue = self.answers[name]
         return queue.pop(0) if len(queue) > 1 else queue[0]

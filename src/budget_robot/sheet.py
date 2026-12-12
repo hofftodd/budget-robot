@@ -15,10 +15,11 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Protocol
 
+from budget_robot import investments as inv
 from budget_robot import schema
-from budget_robot.categorize import STATUS_REVIEW, STATUS_REVIEWED, Rule, clean_payee, to_decimal
+from budget_robot.categorize import STATUS_AUTO, STATUS_REVIEW, STATUS_REVIEWED, Rule, clean_payee, to_decimal
 from budget_robot.documents import BILL_NOTHING_DUE, BILL_UNPAID, STUB_WAITING, Bill, Paystub
-from budget_robot.models import Account, Transaction, mask_numbers
+from budget_robot.models import Account, Activity, Holding, Transaction, mask_numbers
 from budget_robot.parsers.tabular import Profile
 from budget_robot.recurring import Recurring
 
@@ -121,6 +122,9 @@ class MemorySheetStore:
 
     def clear_rows(self, tab: str) -> None:
         del self.tabs[tab][1:]
+
+    def write_grid(self, tab: str, rows: list[list[Any]]) -> None:
+        self.tabs[tab] = [[cell_value(v) for v in row] for row in rows] or [[]]
 
     def update(self, tab: str, updates: list[tuple[int, Row]]) -> None:
         headers = self.headers(tab)
@@ -345,6 +349,35 @@ class GoogleSheetStore:
     def clear_rows(self, tab: str) -> None:
         self.api.values().clear(spreadsheetId=self.id, range=f"'{tab}'!A2:ZZ", body={}).execute(num_retries=RETRIES)
 
+    def write_grid(self, tab: str, rows: list[list[Any]]) -> None:
+        """Replace everything on a tab with these rows, from A1 (for the Dashboard, which has no header row)."""
+        self.api.values().clear(spreadsheetId=self.id, range=f"'{tab}'", body={}).execute(num_retries=RETRIES)
+        width = max((len(r) for r in rows), default=0)
+        if not width:
+            return
+        values = [[cell_value(v) for v in r] + [""] * (width - len(r)) for r in rows]
+        self.api.values().update(
+            spreadsheetId=self.id, range=f"'{tab}'!A1", valueInputOption="USER_ENTERED", body={"values": values}
+        ).execute(num_retries=RETRIES)
+        self._headers.pop(tab, None)
+
+    def style_dashboard(self, d: Any) -> None:
+        """Colors, merges and charts for the Dashboard, replacing the ones put there before."""
+        from budget_robot import dashboard
+
+        fields = "sheets(properties(sheetId,title),charts(chartId),bandedRanges(bandedRangeId))"
+        meta = self.api.get(spreadsheetId=self.id, fields=fields).execute(num_retries=RETRIES)
+        ids = {s["properties"]["title"]: s["properties"]["sheetId"] for s in meta.get("sheets", [])}
+        mine = next(s for s in meta.get("sheets", []) if s["properties"]["title"] == schema.DASHBOARD)
+        reqs = dashboard.requests(
+            d,
+            ids[schema.DASHBOARD],
+            ids,
+            old_charts=[c["chartId"] for c in mine.get("charts", [])],
+            old_bandings=[b["bandedRangeId"] for b in mine.get("bandedRanges", [])],
+        )
+        self.api.batchUpdate(spreadsheetId=self.id, body={"requests": reqs}).execute(num_retries=RETRIES)
+
     def update(self, tab: str, updates: list[tuple[int, Row]]) -> None:
         if not updates:
             return
@@ -386,6 +419,8 @@ class Book:
 
     def __init__(self, store: SheetStore) -> None:
         self.store = store
+        self._balance_keys: set[str] | None = None
+        self._asset_classes: dict[str, str] = {}
 
     # -- template
 
@@ -421,6 +456,12 @@ class Book:
                         }
                     )
                 self.store.append(tab, rows)
+            if tab == schema.BALANCES and schema.ACCOUNTS in self.store.tab_names():
+                # Start the history with the balances already in Accounts.
+                for r in self.store.read(schema.ACCOUNTS):
+                    day, balance = parse_sheet_date(r.get("balance_date")), to_decimal(r.get("balance"))
+                    if r.get("key") and day is not None and balance is not None:
+                        self.add_balance(r.get("key"), r.get("account"), balance, day, r.get("source") or "statements")
         return added
 
     def relabel_headers(self) -> list[str]:
@@ -777,8 +818,9 @@ class Book:
                 "updated_at": now,
                 "key": account.key,
             }
-            self.store.append(schema.ACCOUNTS, [row])
-            known[account.key] = Record(-1, {k: str(cell_value(v)) for k, v in row.items()})
+            row_number = self.store.append(schema.ACCOUNTS, [row])
+            # With its row number, so a later file in the same poll can update its balance.
+            known[account.key] = Record(row_number or -1, {k: str(cell_value(v)) for k, v in row.items()})
             return
         if balance is None or balance_date is None or rec.row < 0:
             return
@@ -866,3 +908,272 @@ class Book:
                 }
             ],
         )
+
+    # -- dashboard
+
+    def write_dashboard(self, now: dt.datetime) -> None:
+        """Rebuild the Dashboard tab (adding it if it's missing) from the other tabs."""
+        from budget_robot import dashboard
+
+        names = self.store.tab_names()
+        if schema.DASHBOARD not in names:
+            self.store.add_tab(schema.DASHBOARD, [])
+        headers = {tab: [schema.key_of(h) for h in self.store.header_cells(tab)] for tab in schema.TABS if tab in names}
+        accounts = self.store.read(schema.ACCOUNTS) if schema.ACCOUNTS in names else []
+        holdings = self.holdings() if schema.HOLDINGS in names else []
+        active = {a.get("account") for a in self.activity()} if schema.INVESTMENTS in names else set()
+        has_holdings = {r.get("account_key") for r in holdings}
+        has_holdings |= {r.get("key") for r in accounts if r.get("account") in active}
+        inputs = dashboard.Inputs(
+            now=now,
+            headers=headers,
+            budget_rows=sum(1 for r in self.store.read(schema.BUDGET) if r.get("category").strip()),
+            net_worth=[r.values for r in self.store.read(schema.NET_WORTH)] if schema.NET_WORTH in names else [],
+            accounts=[r.values for r in accounts],
+            holdings=[r.values for r in holdings],
+            has_holdings=has_holdings,
+        )
+        d = dashboard.build(inputs)
+        write_grid = getattr(self.store, "write_grid", None)
+        if write_grid is None:
+            return
+        write_grid(schema.DASHBOARD, d.cells)
+        style = getattr(self.store, "style_dashboard", None)
+        if style is not None:
+            try:
+                style(d)
+            except Exception:  # how it looks must never stop an import
+                log.warning("Couldn't style the Dashboard", exc_info=True)
+
+    # -- investments and net worth
+
+    def balance_keys(self) -> set[str]:
+        if self._balance_keys is None:
+            self._balance_keys = {r.get("key") for r in self.store.read(schema.BALANCES) if r.get("key")}
+        return self._balance_keys
+
+    def add_balance(self, account_key: str, name: str, balance: Decimal, day: dt.date, source: str) -> bool:
+        """Record a balance a statement showed, once per account and day. Returns whether it was new."""
+        key = f"{account_key}|{day.isoformat()}"
+        if key in self.balance_keys():
+            return False
+        self.store.append(
+            schema.BALANCES,
+            [
+                {
+                    "date": day,
+                    "account": name,
+                    "balance": balance,
+                    "source": source,
+                    "account_key": account_key,
+                    "key": key,
+                }
+            ],
+        )
+        self.balance_keys().add(key)
+        return True
+
+    def write_holdings(
+        self, account_key: str, name: str, holdings: list[Holding], as_of: dt.date, source_file: str
+    ) -> bool:
+        """Replace an account's holdings with a newer statement's. Returns False if the Sheet already has newer ones.
+
+        Your asset class for a symbol is kept.
+        """
+        records = self.store.read(schema.HOLDINGS)
+        mine = [r for r in records if r.get("account_key") == account_key]
+        dates = [d for d in (parse_sheet_date(r.get("as_of")) for r in mine) if d is not None]
+        if dates and as_of < max(dates):
+            return False
+        # Remembered across calls too, so a class survives when one account's rows go before another's arrive.
+        classes = self._asset_classes
+        for r in sorted(records, key=lambda r: r.get("account_key") == account_key):  # this account's win
+            if r.get("asset_class").strip() and r.get("symbol").strip():
+                classes[r.get("symbol").strip().upper()] = r.get("asset_class").strip()
+        rows = [_restore(r, schema.TABS[schema.HOLDINGS]) for r in records if r.get("account_key") != account_key]
+        for h in holdings:
+            gain = h.value - h.cost_basis if h.cost_basis is not None else None
+            rows.append(
+                {
+                    "account": name,
+                    "symbol": h.symbol,
+                    "name": h.name,
+                    "asset_class": classes.get(h.symbol.upper()) or inv.guess_asset_class(h),
+                    "quantity": h.quantity,
+                    "price": h.price,
+                    "value": h.value,
+                    "cost_basis": h.cost_basis,
+                    "gain": gain,
+                    "as_of": as_of,
+                    "security_type": h.security_type,
+                    "source_file": source_file,
+                    "account_key": account_key,
+                    "key": f"{account_key}|{h.symbol}",
+                }
+            )
+        rows.sort(key=lambda r: (str(r.get("account")), -float(to_decimal(r.get("value")) or 0)))
+        self.store.clear_rows(schema.HOLDINGS)
+        if rows:
+            self.store.append(schema.HOLDINGS, rows)
+        return True
+
+    def holdings(self) -> list[Record]:
+        return self.store.read(schema.HOLDINGS)
+
+    def activity(self) -> list[Record]:
+        return self.store.read(schema.INVESTMENTS)
+
+    def add_activity(self, items: list[Activity], source_file: str, now: dt.datetime) -> int:
+        if not items:
+            return 0
+        self.store.append(
+            schema.INVESTMENTS,
+            [
+                {
+                    "date": a.date,
+                    "account": a.account,
+                    "action": a.action,
+                    "flow": a.flow,
+                    "symbol": a.symbol,
+                    "security": a.security,
+                    "quantity": a.quantity,
+                    "price": a.price,
+                    "amount": a.amount,
+                    "description": mask_numbers(a.description),
+                    "source_file": source_file,
+                    "imported_at": now,
+                    "id": a.id,
+                }
+                for a in items
+            ],
+        )
+        return len(items)
+
+    def account_histories(self) -> list[inv.AccountHistory]:
+        """Each account in Accounts with its balance history and transactions, for net worth."""
+        accounts = self.accounts()
+        with_holdings = {r.get("account_key") for r in self.holdings()}
+        active = {a.get("account") for a in self.activity()}
+        with_holdings |= {key for key, r in accounts.items() if r.get("account") in active}
+        out: dict[str, inv.AccountHistory] = {}
+        by_name: dict[str, str] = {}
+        for key, r in accounts.items():
+            out[key] = inv.AccountHistory(
+                name=r.get("account") or key, group=inv.group_of(r.get("type"), key in with_holdings)
+            )
+            if r.get("account"):
+                by_name[r.get("account")] = key
+            parts = key.split("|")
+            if len(parts) == 3:
+                by_name.setdefault(Account(institution=parts[0], type=parts[1], last4=parts[2]).label, key)
+        for r in self.store.read(schema.BALANCES):
+            day, balance = parse_sheet_date(r.get("date")), to_decimal(r.get("balance"))
+            if r.get("account_key") in out and day is not None and balance is not None:
+                out[r.get("account_key")].snapshots.append((day, balance))
+        for r in self.transactions():
+            key = by_name.get(r.get("account"), "")
+            day, amount = parse_sheet_date(r.get("date")), to_decimal(r.get("amount"))
+            if key in out and day is not None and amount is not None:
+                out[key].transactions.append((day, amount))
+        return list(out.values())
+
+    def write_net_worth(self, today: dt.date) -> list[inv.NetWorthRow]:
+        """Rebuild the Net worth tab. Returns its rows."""
+        rows = inv.net_worth_by_month(self.account_histories(), today)
+        self.store.clear_rows(schema.NET_WORTH)
+        out: list[Row] = []
+        previous: Decimal | None = None
+        for r in rows:
+            out.append(
+                {
+                    "month": r.month,
+                    "cash": r.cash,
+                    "investments": r.investments,
+                    "retirement": r.retirement,
+                    "debts": r.debts,
+                    "net_worth": r.net_worth,
+                    "change": "" if previous is None else r.net_worth - previous,
+                    "estimated": ", ".join(r.estimated),
+                }
+            )
+            previous = r.net_worth
+        if out:
+            self.store.append(schema.NET_WORTH, out)
+        return rows
+
+    def match_investment_transfers(self) -> int:
+        """Tie contributions and withdrawals to the bank transactions that paid them. Returns pairs made.
+
+        The bank side gets category Savings & investing (Retirement or Brokerage), unless you've reviewed it, and
+        both sides note each other.
+        """
+        accounts = self.accounts()
+        groups = {r.get("account"): inv.group_of(r.get("type"), True) for r in accounts.values()}
+        acts = self.activity()
+        moves = [
+            inv.MoneyMove(
+                row=r.row,
+                id=r.get("id"),
+                date=d,
+                amount=a,
+                account=r.get("account"),
+                group=groups.get(r.get("account"), inv.GROUP_INVESTMENTS),
+                flow=r.get("flow"),
+            )
+            for r in acts
+            if not r.get("transaction_id")
+            and (d := parse_sheet_date(r.get("date"))) is not None
+            and (a := to_decimal(r.get("amount"))) is not None
+        ]
+        if not moves:
+            return 0
+        claimed = {r.get("transaction_id") for r in acts if r.get("transaction_id")}
+        bank = [
+            inv.BankRow(row=r.row, id=r.get("id"), date=d, amount=a, account=r.get("account"), payee=r.get("payee"))
+            for r in self.transactions()
+            if r.get("id") not in claimed
+            and r.get("status") != STATUS_REVIEWED
+            and not r.get("transfer_id")
+            and r.get("category") in ("", "Transfer", "Savings & investing")
+            and (d := parse_sheet_date(r.get("date"))) is not None
+            and (a := to_decimal(r.get("amount"))) is not None
+        ]
+        pairs = inv.pair_money_moves(moves, bank)
+        txn_updates: list[tuple[int, Row]] = []
+        act_updates: list[tuple[int, Row]] = []
+        for m, b in pairs:
+            sub = "Retirement" if m.group == inv.GROUP_RETIREMENT else "Brokerage"
+            txn_updates.append(
+                (
+                    b.row,
+                    {
+                        "category": "Savings & investing",
+                        "subcategory": sub,
+                        "status": STATUS_AUTO,
+                        "confidence": "investment",
+                        "transfer_id": m.id,
+                        "ai_category": "Savings & investing",
+                    },
+                )
+            )
+            act_updates.append((m.row, {"transaction_id": b.id}))
+        self.store.update(schema.TRANSACTIONS, txn_updates)
+        self.store.update(schema.INVESTMENTS, act_updates)
+        return len(pairs)
+
+
+NUMERIC_KEYS = {"quantity", "price", "value", "cost_basis", "gain", "amount", "balance"}
+
+
+def _restore(r: Record, keys: list[str]) -> Row:
+    """A row read from the Sheet, ready to write back: numbers as numbers, so "-5" isn't kept as text."""
+    out: Row = {}
+    for k in keys:
+        v = r.get(k)
+        if k in NUMERIC_KEYS and v.strip():
+            out[k] = to_decimal(v) if to_decimal(v) is not None else v
+        elif k in ("as_of", "date") and parse_sheet_date(v) is not None:
+            out[k] = parse_sheet_date(v)
+        else:
+            out[k] = v
+    return out

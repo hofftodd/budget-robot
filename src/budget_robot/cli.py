@@ -50,6 +50,7 @@ def _connect(settings: Settings, create_sheet: bool = False):  # type: ignore[no
         log.info("Tidied the payee name on %d transaction(s)", recleaned)
     book.restyle()
     pipeline = Pipeline(drive, book, folders, assistant=_assistant(settings, book), reader=_reader(settings, book))
+    pipeline.refresh_reports()  # Net worth and the Dashboard, so changes to how they're built show at once
     return pipeline, sheet_id, folders
 
 
@@ -218,6 +219,12 @@ def cmd_subscriptions(settings: Settings) -> int:
     return 0
 
 
+def cmd_dashboard(settings: Settings) -> int:
+    _connect(settings)  # rebuilds Net worth and the Dashboard
+    print("Rebuilt the Net worth and Dashboard tabs.")
+    return 0
+
+
 COMMANDS = {
     "auth": (cmd_auth, "sign in to Google once"),
     "init": (cmd_init, "create the Drive folders and the Sheet"),
@@ -225,6 +232,7 @@ COMMANDS = {
     "serve": (cmd_serve, "keep watching New/"),
     "subscriptions": (cmd_subscriptions, "rebuild the Subscriptions tab now"),
     "retry-research": (cmd_retry_research, "ask again about Research rows that got no suggestion"),
+    "dashboard": (cmd_dashboard, "rebuild the Net worth and Dashboard tabs now"),
     "set-targets": (cmd_set_targets, "fill blank Budget targets from 12-month averages (--overwrite: all)"),
     "healthcheck": (cmd_healthcheck, "exit 0 if a poll succeeded recently"),
 }

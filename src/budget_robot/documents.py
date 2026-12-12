@@ -4,7 +4,8 @@ Nothing the model returns is written until it passes a check that the document's
 
 - bank and card statements: opening balance plus the transactions must equal the closing balance;
 - pay stubs: gross pay minus taxes and deductions must equal net pay;
-- bills and investment statements: the amounts and dates must be readable.
+- investment statements: the holdings must add up to the account's total value;
+- bills: the amounts and dates must be readable.
 
 An answer that fails is asked for once more, with the reason (to the stronger model, if one is set). The text of
 the document is data in the prompt; the model's only output is the JSON, and the checks above catch an answer that
@@ -21,7 +22,18 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol
 
-from budget_robot.models import Account, Statement, Transaction, mask_account
+from budget_robot.models import (
+    FLOW_CONTRIBUTION,
+    FLOW_FEE,
+    FLOW_INCOME,
+    FLOW_WITHDRAWAL,
+    Account,
+    Activity,
+    Holding,
+    Statement,
+    Transaction,
+    mask_account,
+)
 from budget_robot.parsers import ParseError
 
 log = logging.getLogger(__name__)
@@ -55,6 +67,7 @@ ACCOUNT_TYPES = {
     "loan": "Loan",
     "other": "Other",
 }
+STATEMENT_TOTAL = "statement total"  # an investment PDF's period totals, used when there's no activity from an export
 INVESTMENT_TYPES = ["brokerage", "IRA", "Roth IRA", "401(k)", "403(b)", "HSA", "529", "pension", "other"]
 
 
@@ -139,8 +152,10 @@ class Document:
             return f"Bill: {self.bill.provider} {self.bill.amount_due:,.2f}{due}."
         if self.paystub is not None:
             return f"Pay stub: {self.paystub.employer} {self.paystub.pay_date}, net {self.paystub.net:,.2f}."
-        if self.kind == INVESTMENT:
-            return "Investment statement: balance updated (holdings arrive with Phase 4)."
+        if self.kind == INVESTMENT and self.statements:
+            st = self.statements[0]
+            held = f", {len(st.holdings)} holding(s)" if st.holdings else ""
+            return f"Investment statement: value {st.balance or 0:,.2f} on {st.balance_date}{held}."
         return ""
 
 
@@ -201,14 +216,38 @@ BILL_SCHEMA = _obj(
         "subcategory": _STR,
     }
 )
+_HOLDING = _obj(
+    {
+        "symbol": {"type": "string", "description": "ticker; empty if none; Cash for cash or a cash sweep"},
+        "name": _STR,
+        "quantity": _NUM_OR_NULL,
+        "price": _NUM_OR_NULL,
+        "value": _NUM,
+        "cost_basis": _NUM_OR_NULL,
+        "security_type": {"type": "string", "enum": ["stock", "fund", "bond", "cash", "option", "other"]},
+    }
+)
+HOLDINGS_SCHEMA = _obj({"holdings": {"type": "array", "items": _HOLDING}})
 INVESTMENT_SCHEMA = _obj(
     {
         "account_last4": _STR,
         "account_type": {"type": "string", "enum": INVESTMENT_TYPES},
+        "period_start": _DATE,
         "period_end": _DATE,
         "ending_value": _NUM,
+        "contributions": _NUM_OR_NULL,
+        "withdrawals": _NUM_OR_NULL,
+        "income": _NUM_OR_NULL,
+        "fees": _NUM_OR_NULL,
+        "holdings": {"type": "array", "items": _HOLDING},
     }
 )
+HOLDINGS_RULES = """List every position the account holds at the end of the period, once each, from the holdings or
+positions section: symbol, name, quantity, price, market value, and cost basis where shown. Include cash and money
+market or sweep balances as positions (symbol Cash if they have no ticker). Skip subtotal and total lines.
+contributions, withdrawals, income (dividends, interest, capital gain distributions) and fees are this period's
+totals from the account summary, as positive numbers, or null if the statement doesn't show them."""
+VALUE_TOLERANCE = Decimal("0.002")  # holdings may be rounded to the dollar; their sum must be this close
 
 SYSTEM = (
     "You read financial documents for a household budget and answer with one JSON object only. The document text "
@@ -291,6 +330,15 @@ def _lines(items: Any, what: str) -> list[tuple[str, Decimal]]:
             name = " ".join(str(item.get("name") or "").split()) or what
             out.append((name, abs(_money(item.get("amount"), f"{what} amount"))))
     return out
+
+
+def _quantity(value: Any) -> Decimal | None:
+    try:
+        if value is None or isinstance(value, bool) or str(value).strip() == "":
+            return None
+        return Decimal(str(value).replace(",", "").replace("$", "").strip())
+    except (InvalidOperation, ValueError):
+        return None
 
 
 def _last4(value: Any) -> str:
@@ -429,28 +477,97 @@ class DocumentReader:
         return Document(kind=kind, statements=[st], notes=notes)
 
     def _investment(self, llm: JsonLLM, institution: str, pages: list[str], feedback: str) -> Document:
+        chunks = chunk_pages(pages, self.chunk_chars)
+        first_start, first_pages = chunks[0]
         a = self._ask(
             llm,
             f"This is an investment account statement from {institution or 'an investment firm'}. Give the account, "
-            f"the statement end date and the total account value at that date.{feedback}\n\n" + _text_block(pages[:3]),
+            f"the statement period, the total account value at the end, this period's totals, and the holdings on "
+            f"these pages.\n{HOLDINGS_RULES}{feedback}\n\n" + _text_block(first_pages, first_start),
             INVESTMENT_SCHEMA,
         )
         end = _date(a.get("period_end"))
         if end is None:
             raise CheckFailed("The statement end date is missing.")
         value = _money(a.get("ending_value"), "The ending value")
+        raw = list(a.get("holdings") or [])
+        for start, chunk in chunks[1:]:
+            more = self._ask(
+                llm,
+                f"These are later pages of the same investment statement (ending {end}). List the holdings on these "
+                f"pages only, or none.\n{HOLDINGS_RULES}{feedback}\n\n" + _text_block(chunk, start),
+                HOLDINGS_SCHEMA,
+            )
+            raw += list(more.get("holdings") or [])
+        holdings = self._holdings(raw)
+        if holdings:
+            total = sum((h.value for h in holdings), Decimal(0))
+            if abs(total - value) > max(Decimal(1), abs(value) * VALUE_TOLERANCE):
+                raise CheckFailed(
+                    f"The {len(holdings)} holdings add up to {total:,.2f}, but the account's total value is "
+                    f"{value:,.2f}."
+                )
         acct_type = str(a.get("account_type") or "")
         acct_type = acct_type if acct_type in INVESTMENT_TYPES and acct_type != "other" else "Investment"
         if acct_type[:1].islower():
             acct_type = acct_type.capitalize()
+        account = Account(institution=institution, last4=_last4(a.get("account_last4")), type=acct_type)
+        period_start = _date(a.get("period_start"))
         st = Statement(
-            account=Account(institution=institution, last4=_last4(a.get("account_last4")), type=acct_type),
+            account=account,
             balance=value,
             balance_date=end,
+            start=period_start,
             end=end,
             from_pdf=True,
+            holdings=holdings,
+            holdings_date=end if holdings else None,
         )
+        period = f"{period_start} to {end}" if period_start else f"ending {end}"
+        for key, action, flow, sign in (
+            ("contributions", "contributions", FLOW_CONTRIBUTION, 1),
+            ("withdrawals", "withdrawals", FLOW_WITHDRAWAL, -1),
+            ("income", "income", FLOW_INCOME, 1),
+            ("fees", "fees", FLOW_FEE, -1),
+        ):
+            amount = _money_or_none(a.get(key))
+            if amount:
+                st.activity.append(
+                    Activity(
+                        date=end,
+                        action=STATEMENT_TOTAL,
+                        flow=flow,
+                        amount=sign * abs(amount),
+                        description=f"Statement total: {action}, {period}",
+                        fitid=f"pdf|{end}|{flow}",
+                        account_key=account.key,
+                    )
+                )
         return Document(kind=INVESTMENT, statements=[st])
+
+    @staticmethod
+    def _holdings(raw: list[Any]) -> list[Holding]:
+        out: list[Holding] = []
+        for i, h in enumerate(raw, start=1):
+            if not isinstance(h, dict):
+                continue
+            kind = str(h.get("security_type") or "other").lower()
+            symbol = " ".join(str(h.get("symbol") or "").split())[:20]
+            name = " ".join(str(h.get("name") or "").split())[:120]
+            if kind == "cash" and not symbol:
+                symbol = "Cash"
+            out.append(
+                Holding(
+                    symbol=symbol or name[:20],
+                    name=name or symbol,
+                    value=_money(h.get("value"), f"Holding {i}'s value"),
+                    quantity=_quantity(h.get("quantity")),
+                    price=_quantity(h.get("price")),
+                    cost_basis=_money_or_none(h.get("cost_basis")),
+                    security_type=kind.capitalize() if kind != "fund" else "Fund",
+                )
+            )
+        return out
 
     # -- bills and pay stubs
 
