@@ -228,6 +228,33 @@ def test_pdf_statement_with_two_accounts(env, make_pdf):
     }
 
 
+def test_pdf_second_account_on_later_pages():
+    # The Roth IRA's section is in a later chunk: the first chunk knows only the first account.
+    first = investment_answer()
+    later = {
+        "holdings": [holding("EXBDX", 450.00)],  # untagged: the section these pages begin
+        "other_accounts": [
+            {
+                "account_last4": "7001",
+                "account_type": "Roth IRA",
+                "beginning_value": None,
+                "ending_value": 450.00,
+                "contributions": None,
+                "withdrawals": None,
+                "income": None,
+                "fees": None,
+                "holdings": [],
+            },
+            {**investment_answer(), "other_accounts": None},  # the first account mentioned again: ignored
+        ],
+    }
+    llm = ScriptedLLM(d.INVESTMENT, investment=first, holdings=later)
+    ira, roth = DocumentReader(llm, chunk_chars=10).read(["page one text", "page fourteen text"]).statements
+    assert (ira.balance, [h.symbol for h in ira.holdings]) == (D("1500.00"), ["EXTM", "Cash"])
+    assert (roth.account.last4, [h.symbol for h in roth.holdings]) == ("7001", ["EXBDX"])
+    assert "IRA ••4321" in llm.prompts[-1]
+
+
 def test_pdf_holdings_must_add_up():
     bad = investment_answer(ending_value=2500.00)
     with pytest.raises(CheckFailed, match=r"add up to 1,500\.00"):
