@@ -137,8 +137,11 @@ class Pipeline:
 
     def _import_new(self) -> RunResult:
         result = RunResult()
+        manual_changed = self._sync_manual_accounts()
         files = self.drive.list_files(self.folders.new)
         if not files:
+            if manual_changed:
+                self.refresh_reports(sync=False)  # a home value you typed in shows up without waiting for a file
             return result
 
         imported = self.book.imported_checksums()
@@ -165,13 +168,24 @@ class Pipeline:
             result.matched = match_documents(self.book)
         if any(fr.rows_added for fr in result.files) or (result.matched and result.matched.categorized):
             self.refresh_subscriptions()
+        if manual_changed or any(fr.status == "imported" for fr in result.files):
+            self.refresh_reports(sync=False)
         if any(fr.status == "imported" for fr in result.files):
-            self.refresh_reports()
             self.book.restyle()  # new rows get the same formats and dropdowns
         return result
 
-    def refresh_reports(self) -> None:
+    def _sync_manual_accounts(self) -> bool:
+        now = self.now()
+        try:
+            return self.book.sync_manual_accounts(now.date(), now)
+        except Exception:  # a value typed into Accounts must never stop an import
+            log.warning("Couldn't read the accounts you added yourself", exc_info=True)
+            return False
+
+    def refresh_reports(self, sync: bool = True) -> None:
         """Tie investment contributions to bank transfers, then rebuild Net worth and the Dashboard."""
+        if sync:
+            self._sync_manual_accounts()
         try:
             self.book.match_investment_transfers()
             self.book.write_net_worth(self.now().date())

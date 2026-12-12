@@ -466,6 +466,15 @@ class GoogleSheetStore:
 # ------------------------------------------------------------------------------------------------ the worker's view
 
 
+# Accounts rows you add yourself (a home, a car) get a key starting with this, and this as their source.
+MANUAL_PREFIX = "manual|"
+MANUAL_SOURCE = "you"
+
+
+def _slug(name: str) -> str:
+    return "-".join("".join(ch if ch.isalnum() else " " for ch in name.lower()).split())
+
+
 def parse_sheet_date(value: str) -> dt.date | None:
     value = value.strip()
     for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%Y-%m-%d %H:%M", "%m/%d/%y"):
@@ -1144,6 +1153,57 @@ class Book:
         )
         return len(items)
 
+    def sync_manual_accounts(self, today: dt.date, now: dt.datetime) -> bool:
+        """Pick up accounts you added to Accounts yourself: a home, a car, a loan no statement covers.
+
+        A row with a name and no key gets a key and `you` as its source. Each time you type in a new balance (and
+        the date it's for; today if you leave it blank), it goes into Balance history, so Net worth counts it from
+        that day on. A second value for the same day replaces the first. Returns whether anything changed.
+        """
+        if schema.ACCOUNTS not in self.store.tab_names():
+            return False
+        records = self.store.read(schema.ACCOUNTS)
+        used = {r.get("key") for r in records if r.get("key")}
+        updates: list[tuple[int, Row]] = []
+        manual: list[tuple[str, str, Decimal, dt.date]] = []
+        for r in records:
+            name, key = r.get("account").strip(), r.get("key")
+            if not key:
+                if not name:
+                    continue
+                base = MANUAL_PREFIX + (_slug(name) or "account")
+                key, n = base, 2
+                while key in used:
+                    key, n = f"{base}-{n}", n + 1
+                used.add(key)
+                updates.append((r.row, {"key": key, "source": MANUAL_SOURCE, "updated_at": now}))
+            elif not key.startswith(MANUAL_PREFIX):
+                continue
+            balance = to_decimal(r.get("balance"))
+            if balance is None:
+                continue
+            day = parse_sheet_date(r.get("balance_date"))
+            if day is None:
+                day = today
+                updates.append((r.row, {"balance_date": day}))
+            manual.append((key, name or key, balance, day))
+        if updates:
+            self.store.update(schema.ACCOUNTS, updates)
+        changed = bool(updates)
+        if not manual:
+            return changed
+        history = {r.get("key"): r for r in self.store.read(schema.BALANCES) if r.get("key")}
+        fixes: list[tuple[int, Row]] = []
+        for key, name, balance, day in manual:
+            existing = history.get(f"{key}|{day.isoformat()}")
+            if existing is None:
+                changed |= self.add_balance(key, name, balance, day, MANUAL_SOURCE)
+            elif to_decimal(existing.get("balance")) != balance and existing.row >= 2:
+                fixes.append((existing.row, {"balance": balance, "account": name}))
+        if fixes:
+            self.store.update(schema.BALANCES, fixes)
+        return changed or bool(fixes)
+
     def account_histories(self) -> list[inv.AccountHistory]:
         """Each account in Accounts with its balance history and transactions, for net worth."""
         accounts = self.accounts()
@@ -1162,9 +1222,11 @@ class Book:
             if len(parts) == 3:
                 by_name.setdefault(Account(institution=parts[0], type=parts[1], last4=parts[2]).label, key)
         for r in self.store.read(schema.BALANCES):
+            # A row you add yourself (say, last year's home value) needs only the date, account name and balance.
+            key = r.get("account_key") or by_name.get(r.get("account").strip(), "")
             day, balance = parse_sheet_date(r.get("date")), to_decimal(r.get("balance"))
-            if r.get("account_key") in out and day is not None and balance is not None:
-                out[r.get("account_key")].snapshots.append((day, balance))
+            if key in out and day is not None and balance is not None:
+                out[key].snapshots.append((day, balance))
         for r in self.transactions():
             key = by_name.get(r.get("account"), "")
             day, amount = parse_sheet_date(r.get("date")), to_decimal(r.get("amount"))
@@ -1176,6 +1238,13 @@ class Book:
         """Rebuild the Net worth tab. Returns its rows."""
         rows = inv.net_worth_by_month(self.account_histories(), today)
         self.store.clear_rows(schema.NET_WORTH)
+        # The tab is rebuilt from scratch each time, so a column added in a later version (property) is added here.
+        cells = self.store.header_cells(schema.NET_WORTH)
+        have = [schema.key_of(c) for c in cells]
+        if not set(schema.TABS[schema.NET_WORTH]) <= set(have):
+            wanted = [schema.label(k) for k in schema.TABS[schema.NET_WORTH]]
+            wanted += [c for c, k in zip(cells, have, strict=True) if k not in schema.TABS[schema.NET_WORTH]]
+            self.store.set_header_cells(schema.NET_WORTH, wanted)
         out: list[Row] = []
         previous: Decimal | None = None
         for r in rows:
@@ -1185,6 +1254,7 @@ class Book:
                     "cash": r.cash,
                     "investments": r.investments,
                     "retirement": r.retirement,
+                    "property": r.property_value,
                     "debts": r.debts,
                     "net_worth": r.net_worth,
                     "change": "" if previous is None else r.net_worth - previous,

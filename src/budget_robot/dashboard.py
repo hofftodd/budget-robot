@@ -259,6 +259,9 @@ class _Builder:
             )
         else:
             sub_nw = "Appears once statements with balances are in"
+        homes = _num(nw.get("property", ""))
+        if homes:
+            sub_nw = f"{sub_nw}; ${homes:,.0f} of it property" if sub_nw else f"${homes:,.0f} of it property"
         invest = _num(nw.get("investments", "")) + _num(nw.get("retirement", ""))
         retire = _num(nw.get("retirement", ""))
         row = 3
@@ -267,7 +270,7 @@ class _Builder:
         self.tile(
             row, 7, "INVESTMENTS", invest if nw else "", f"Including ${retire:,.0f} for retirement" if retire else ""
         )
-        self.tile(row, 10, "DEBTS", _num(nw.get("debts", "")) if nw else "", "Cards and loans")
+        self.tile(row, 10, "DEBTS", _num(nw.get("debts", "")) if nw else "", "Cards, loans and mortgage")
 
         target = _col(i, schema.BUDGET, "monthly_target")
         budget = f"SUM({target})" if target else "0"
@@ -411,7 +414,7 @@ class _Builder:
 
     def _accounts_table(self, row: int) -> int:
         i = self.inputs
-        order = [inv.GROUP_CASH, inv.GROUP_INVESTMENTS, inv.GROUP_RETIREMENT, inv.GROUP_DEBTS]
+        order = [inv.GROUP_CASH, inv.GROUP_INVESTMENTS, inv.GROUP_RETIREMENT, inv.GROUP_PROPERTY, inv.GROUP_DEBTS]
         rows = []
         for a in i.accounts:
             if not str(a.get("balance", "")).strip():

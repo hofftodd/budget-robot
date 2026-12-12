@@ -339,6 +339,65 @@ def test_group_of():
     assert inv.group_of("roth ira") == inv.GROUP_RETIREMENT
     assert inv.group_of("") == inv.GROUP_CASH
     assert inv.group_of("", has_holdings=True) == inv.GROUP_INVESTMENTS
+    assert inv.group_of("Home") == inv.GROUP_PROPERTY
+    assert inv.group_of("Mortgage") == inv.GROUP_DEBTS
+
+
+def test_home_value_typed_into_accounts(env):
+    _, _, store, book, pipeline = env
+    # You add two rows to Accounts by hand: the home's value and the mortgage no statement covers.
+    store.append(
+        schema.ACCOUNTS, [{"account": "Our home", "type": "Home", "balance": "450,000", "balance_date": "2026-11-15"}]
+    )
+    store.append(schema.ACCOUNTS, [{"account": "Mortgage", "type": "Mortgage", "balance": "300000"}])
+    pipeline.run_once()  # nothing in New/, but the values are picked up
+
+    accounts = rows(store, schema.ACCOUNTS)
+    assert [(a["key"], a["source"], a["balance_date"]) for a in accounts] == [
+        ("manual|our-home", "you", "2026-11-15"),
+        ("manual|mortgage", "you", "2026-12-12"),  # no date: today
+    ]
+    assert [(b["account"], b["date"], b["balance"]) for b in rows(store, schema.BALANCES)] == [
+        ("Our home", "2026-11-15", "450000"),
+        ("Mortgage", "2026-12-12", "300000"),
+    ]
+    nw = rows(store, schema.NET_WORTH)
+    assert [(r["month"], r["property"], r["debts"], r["net_worth"]) for r in nw] == [
+        ("2026-11-30", "450000", "0", "450000"),
+        ("2026-12-12", "450000", "-300000", "150000"),
+    ]
+
+    # A new value for the same day replaces the old one; a later date adds to the history.
+    store.update(schema.ACCOUNTS, [(2, {"balance": "455000"})])
+    pipeline.run_once()
+    assert [b["balance"] for b in rows(store, schema.BALANCES)] == ["455000", "300000"]
+    store.update(schema.ACCOUNTS, [(2, {"balance": "460000", "balance_date": "2026-12-01"})])
+    pipeline.run_once()
+    assert len(rows(store, schema.BALANCES)) == 3
+    assert rows(store, schema.NET_WORTH)[-1]["property"] == "460000"
+
+    # Nothing changed: Net worth isn't rebuilt.
+    assert book.sync_manual_accounts(NOW.date(), NOW) is False
+
+
+def test_balance_history_row_you_add_by_name(env):
+    _, _, store, _, pipeline = env
+    store.append(
+        schema.ACCOUNTS, [{"account": "Our home", "type": "Home", "balance": "450000", "balance_date": "2026-12-01"}]
+    )
+    store.append(schema.BALANCES, [{"date": "2026-06-30", "account": "Our home", "balance": "430000"}])
+    pipeline.run_once()
+    nw = rows(store, schema.NET_WORTH)
+    assert (nw[0]["month"], nw[0]["property"]) == ("2026-06-30", "430000")
+    assert nw[-1]["property"] == "450000"
+
+
+def test_net_worth_adds_the_property_column_to_an_older_sheet(env):
+    _, _, store, book, _ = env
+    old = [schema.label(k) for k in schema.TABS[schema.NET_WORTH] if k != "property"]
+    store.set_header_cells(schema.NET_WORTH, old)
+    book.write_net_worth(NOW.date())
+    assert store.headers(schema.NET_WORTH) == schema.TABS[schema.NET_WORTH]
 
 
 @pytest.mark.parametrize(
