@@ -218,10 +218,10 @@ TAB_ORDER = [
     SUBSCRIPTIONS,
     HOLDINGS,
     NET_WORTH,
+    ACCOUNTS,
     BILLS,
     PAYSTUBS,
     INVESTMENTS,
-    ACCOUNTS,
     RESEARCH,
     RULES,
     CATEGORIES,
@@ -230,6 +230,12 @@ TAB_ORDER = [
     IMPORTS,
     PROFILES,
 ]
+
+# The worker's back-office tabs, hidden each time it rebuilds the Dashboard so the Sheet shows only the tabs
+# people use. To look at one: right-click any tab > View hidden sheets (it's hidden again on the next rebuild).
+HIDDEN_TABS = frozenset(
+    {BILLS, PAYSTUBS, INVESTMENTS, RESEARCH, RULES, CATEGORIES, TRANSACTIONS, BALANCES, IMPORTS, PROFILES}
+)
 
 # Account types (the Accounts tab's type column) and how net worth groups them. Debts count as negative whatever
 # sign the bank gives their balance. A type not listed counts as cash, unless the account has holdings. Property (a

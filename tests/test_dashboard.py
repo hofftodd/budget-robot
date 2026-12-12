@@ -115,6 +115,8 @@ def test_requests(filled):
     moves = [r["updateSheetProperties"]["properties"] for r in reqs if "updateSheetProperties" in r]
     # Dashboard, Budget, Net worth, then Transactions near the end; a tab of the user's own isn't moved.
     assert [(m["sheetId"], m["index"]) for m in moves] == [(9, 0), (2, 1), (4, 2), (0, 3)]
+    # Back-office tabs like Transactions are hidden; the Dashboard, Budget and Net worth are shown.
+    assert [m["hidden"] for m in moves] == [False, False, False, True]
     few = dashboard.requests(styled[0], 9, {schema.DASHBOARD: 9, schema.NET_WORTH: 4})
     moves = [r["updateSheetProperties"]["properties"] for r in few if "updateSheetProperties" in r]
     assert [(m["sheetId"], m["index"]) for m in moves] == [(9, 0), (4, 1)]  # missing tabs leave no gaps
