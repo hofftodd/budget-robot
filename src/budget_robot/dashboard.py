@@ -219,7 +219,12 @@ class _Builder:
         self._tiles(months_row, last_month_row)
 
         self.section(11, LEFT, "Spending this month", "Categories with spending or a target, largest first")
-        self.section(11, RIGHT, "Income and spending by month", "Transfers between your accounts aren't counted")
+        self.section(
+            11,
+            RIGHT,
+            "Income and spending by month",
+            "Income = income categories. Spending matches the Budget tab: refunds net out, transfers aren't counted",
+        )
         n = self._spending_table(28)
         self._monthly_table(28)
         self.d.charts.append(
@@ -334,15 +339,27 @@ class _Builder:
         self.d.bands.append((row, row + 1 + n, LEFT, LEFT + 5))
         return n
 
-    def _flow_terms(self) -> tuple[str, str] | None:
-        """SUMPRODUCT terms for spending and income: by month, leaving out transfer-kind categories."""
+    def _flow_terms(self) -> tuple[str, str, str] | None:
+        """SUMPRODUCT terms for one month's income and spending, the same way the Budget tab counts.
+
+        Income is money in under an income-kind category. Spending is everything else that isn't a transfer, netted,
+        so a refund lowers that category's spending instead of counting as income; money out with no category yet
+        counts as spending (the Budget tab's Uncategorized row), money in with no category isn't counted until it has
+        one (it's usually a card payment or a move between accounts).
+        """
         i = self.inputs
         amt, date, cat = (_col(i, schema.TRANSACTIONS, k) for k in ("amount", "date", "category"))
         ccat, kind = _col(i, schema.CATEGORIES, "category"), _col(i, schema.CATEGORIES, "kind")
         if not (amt and date and cat and ccat and kind):
             return None
-        not_transfer = f'(COUNTIFS({ccat},{cat},{kind},"transfer")=0)'
-        return amt, f"({date}>=$H{{r}})*({date}<EDATE($H{{r}},1))*{not_transfer}"
+
+        def is_kind(k: str) -> str:
+            return f'(COUNTIFS({ccat},{cat},{kind},"{k}")>0)'
+
+        when = f"({date}>=$H{{r}})*({date}<EDATE($H{{r}},1))"
+        income = f"{when}*{is_kind('income')}*{amt}"
+        spending = f'{when}*(({cat}<>"")*(1-{is_kind("income")})*(1-{is_kind("transfer")})+({cat}="")*({amt}<0))*{amt}'
+        return amt, income, spending
 
     def _monthly_table(self, row: int) -> None:
         self.table_header(row, RIGHT, ["Month", "Income", "Spending", "Saved", "Saved %"])
@@ -353,10 +370,9 @@ class _Builder:
             self.put(r, RIGHT, self.F(f"=EDATE(EOMONTH(TODAY(),-1)+1,{k - (MONTHS - 1)})"))
             if terms is None:
                 continue
-            amt, when = terms
-            when = when.replace("{r}", str(a1))
-            self.put(r, RIGHT + 1, self.F(f"=ARRAYFORMULA(SUMPRODUCT(({amt}>0)*{when}*{amt}))"))
-            self.put(r, RIGHT + 2, self.F(f"=ARRAYFORMULA(-SUMPRODUCT(({amt}<0)*{when}*{amt}))"))
+            _, income, spending = (t.replace("{r}", str(a1)) for t in terms)
+            self.put(r, RIGHT + 1, self.F(f"=ARRAYFORMULA(SUMPRODUCT({income}))"))
+            self.put(r, RIGHT + 2, self.F(f"=ARRAYFORMULA(-SUMPRODUCT({spending}))"))
             self.put(r, RIGHT + 3, self.F(f"=I{a1}-J{a1}"))
             self.put(r, RIGHT + 4, self.F(f'=IF(I{a1}>0,K{a1}/I{a1},"")'))
         total = row + 1 + MONTHS

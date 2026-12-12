@@ -77,8 +77,20 @@ def test_formulas_follow_the_header_row(filled):
     letter = schema.col_letter(len(header) - 1)
     assert f"'Transactions'!${letter}$2:${letter}" in grid["I30"]
     assert "COUNTIFS('Categories'!$A$2:$A,'Transactions'!" in grid["I30"]
-    assert '"transfer")=0' in grid["J30"]
     assert grid["J30"].startswith("=ARRAYFORMULA(-SUMPRODUCT(")
+
+
+def test_income_is_income_categories_and_refunds_net_out_of_spending(filled):
+    store, _, _ = filled
+    grid = cells(store)
+    income, spending = grid["I30"], grid["J30"]
+    # Income: only rows whose category is an income kind; a refund in Clothing isn't income.
+    assert '"income")>0)*' in income and "transfer" not in income and ">0)*" not in income.split("income")[0]
+    # Spending: everything categorized that isn't income or a transfer, netted (no amount>0 / amount<0 split),
+    # plus money out with no category yet, like the Budget tab's Uncategorized row.
+    t = "'Transactions'!"
+    assert "(1-(COUNTIFS(" in spending and '"income")>0))*(1-(COUNTIFS(' in spending and '"transfer")>0))' in spending
+    assert f'{t}$G$2:$G="")*({t}$F$2:$F<0))' in spending
 
 
 def test_payee_text_cant_become_a_formula(filled):
