@@ -32,6 +32,13 @@ RED = "#B3261E"
 GREEN = "#1E7B34"
 MUTED = "#6B7280"
 
+# Listed in the field mask but not in the cell, the colors go back to the default (black); bold is set off.
+DATA_TEXT_RESET_FIELDS = (
+    "userEnteredFormat.textFormat.foregroundColor,"
+    "userEnteredFormat.textFormat.foregroundColorStyle,"
+    "userEnteredFormat.textFormat.bold"
+)
+
 TAB_COLORS = {
     schema.TRANSACTIONS: "#2F6FB3",
     schema.BUDGET: "#2E8B57",
@@ -321,6 +328,19 @@ def format_requests(
                 "range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": 0, "endIndex": 1},
                 "properties": {"pixelSize": 34},
                 "fields": "pixelSize",
+            }
+        }
+    )
+
+    # Data rows: plain dark text. Rows once written under the header (by values.append, before #4) copied its bold
+    # white font, which was unreadable on the white and light-blue bands. Resetting it here repairs those rows and
+    # any that inherit it later; the per-column formats below then add muted grey where it's meant.
+    reqs.append(
+        {
+            "repeatCell": {
+                "range": {"sheetId": sheet_id, "startRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": n},
+                "cell": {"userEnteredFormat": {"textFormat": {"bold": False}}},
+                "fields": DATA_TEXT_RESET_FIELDS,
             }
         }
     )

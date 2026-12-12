@@ -140,3 +140,33 @@ def test_header_rows_and_worker_columns_are_read_only():
 def test_tabs_that_are_yours_only_lock_the_header():
     headers = schema.TABS[schema.RULES]
     assert _protections(format_requests(schema.RULES, headers, 3)) == [(0, 1, 0, len(headers))]
+
+
+def test_data_rows_lose_the_header_font_before_column_formats():
+    # Rows once written under the header copied its bold white font; every restyle puts dark text back.
+    headers = schema.TABS[schema.PAYSTUBS]
+    reqs = format_requests(schema.PAYSTUBS, headers, 3)
+    cells = [r["repeatCell"] for r in reqs if "repeatCell" in r]
+    reset = next(
+        c
+        for c in cells
+        if c["range"].get("startRowIndex") == 1
+        and "endColumnIndex" in c["range"]
+        and c["range"]["endColumnIndex"] == len(headers)
+        and c["range"]["startColumnIndex"] == 0
+    )
+    assert "endRowIndex" not in reset["range"]
+    assert reset["cell"]["userEnteredFormat"]["textFormat"] == {"bold": False}
+    assert "textFormat.foregroundColor" in reset["fields"] and "textFormat.bold" in reset["fields"]
+    # The muted grey columns come after it, so they aren't undone.
+    muted = headers.index("source_file")
+    assert cells.index(reset) < next(
+        i
+        for i, c in enumerate(cells)
+        if c["range"].get("startColumnIndex") == muted and c["range"].get("endColumnIndex") == muted + 1
+    )
+    # No data cell is ever given white text.
+    for c in cells:
+        if c["range"].get("startRowIndex", 0) >= 1:
+            fg = c["cell"]["userEnteredFormat"].get("textFormat", {}).get("foregroundColor")
+            assert fg != {"red": 1.0, "green": 1.0, "blue": 1.0}
