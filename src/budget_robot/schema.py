@@ -199,10 +199,10 @@ TABS: dict[str, list[str]] = {
     NET_WORTH: ["month", "cash", "investments", "retirement", "debts", "net_worth", "change", "estimated"],
 }
 
-# Order of tabs in a new Sheet.
+# Order of tabs in a new Sheet. The Dashboard, added later, goes first and Budget second (dashboard.requests).
 TAB_ORDER = [
-    TRANSACTIONS,
     BUDGET,
+    TRANSACTIONS,
     SUBSCRIPTIONS,
     BILLS,
     PAYSTUBS,

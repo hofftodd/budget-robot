@@ -682,6 +682,12 @@ def requests(
                 "fields": "index,tabColorStyle,gridProperties.hideGridlines,gridProperties.frozenRowCount",
             }
         },
+        *(
+            # Budget comes right after the Dashboard, the two tabs people open most.
+            [{"updateSheetProperties": {"properties": {"sheetId": budget_id, "index": 1}, "fields": "index"}}]
+            if (budget_id := sheet_ids.get(schema.BUDGET)) is not None and budget_id != sheet_id
+            else []
+        ),
         {
             "updateDimensionProperties": {
                 "range": {"sheetId": sheet_id, "dimension": "COLUMNS", "startIndex": 0, "endIndex": 1},
