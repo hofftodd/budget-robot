@@ -49,7 +49,7 @@ POSITION_ALIASES: dict[str, list[str]] = {
 }
 ACTIVITY_ALIASES: dict[str, list[str]] = {
     "date": ["run date", "trade date", "date", "transaction date", "activity date", "process date", "settlement date"],
-    # Some exports (Betterment's) say what happened only in a description column next to a security column.
+    # Some exports (robo-advisors') say what happened only in a description column next to a security column.
     "action": ["action", "transaction type", "activity", "type", "transaction", "description"],
     "symbol": [*POSITION_ALIASES["symbol"], "security"],
     "security": [
@@ -67,7 +67,7 @@ ACTIVITY_ALIASES: dict[str, list[str]] = {
     "account": [*POSITION_ALIASES["account"], "plan number"],
     "account_name": ["plan name", "account type", "registration"],
 }
-# A workplace plan's export (Fidelity NetBenefits and the like) names the plan, not the kind of account.
+# A workplace plan's export (a 401(k) provider's site) names the plan, not the kind of account.
 PLAN_WORDS = {"plan number", "plan name"}
 DATE_WORDS = {"date", "run date", "trade date", "transaction date", "settlement date", "activity date", "as of"}
 SCAN_ROWS = 25
