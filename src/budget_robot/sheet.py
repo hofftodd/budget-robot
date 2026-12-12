@@ -667,10 +667,7 @@ class Book:
         notes: str = "",
     ) -> None:
         """Add a rule, unless one with this id is already there."""
-        if any(r.get("id") == id for r in self.store.read(schema.RULES)):
-            return
-        self.store.append(
-            schema.RULES,
+        self.add_rules(
             [
                 {
                     "id": id,
@@ -681,8 +678,26 @@ class Book:
                     "created_by": created_by,
                     "notes": notes,
                 }
-            ],
+            ]
         )
+
+    def add_rules(self, rules: list[Row]) -> int:
+        """Add rules whose id isn't in the Rules tab yet, with one read and one write however many there are.
+
+        (One read per rule ran into Sheets' 60-reads-a-minute quota when hundreds of Research rows were accepted.)
+        Returns how many were added.
+        """
+        if not rules:
+            return 0
+        have = {r.get("id") for r in self.store.read(schema.RULES)}
+        new: list[Row] = []
+        for rule in rules:
+            rid = str(rule.get("id", ""))
+            if rid and rid not in have:
+                have.add(rid)
+                new.append(rule)
+        self.store.append(schema.RULES, new)
+        return len(new)
 
     def document_keys(self) -> set[str]:
         """Keys of the bills and pay stubs already in the Sheet."""
