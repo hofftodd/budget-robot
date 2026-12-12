@@ -196,7 +196,18 @@ TABS: dict[str, list[str]] = {
     # Every balance a statement has shown, so net worth can be drawn over time.
     BALANCES: ["date", "account", "balance", "source", "account_key", "key"],
     # Rebuilt from Balance history (and Transactions, between statements) after each import.
-    NET_WORTH: ["month", "cash", "investments", "retirement", "property", "debts", "net_worth", "change", "estimated"],
+    NET_WORTH: [
+        "month",
+        "cash",
+        "investments",
+        "retirement",
+        "property",
+        "debts",
+        "net_worth",
+        "change",
+        "estimated",
+        "new_accounts",
+    ],
 }
 
 # Order of the tabs, most useful first: the ones people read or type into, then the worker's working data.
@@ -359,6 +370,7 @@ LABELS: dict[str, str] = {
     "flow": "Counts as",
     "net_worth": "Net worth",
     "estimated": "Estimated from transactions",
+    "new_accounts": "First counted (not in Change)",
 }
 
 

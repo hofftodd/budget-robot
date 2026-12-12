@@ -95,6 +95,12 @@ class Bill:
     usage: str = ""
     category: str = ""
     subcategory: str = ""
+    # A mortgage or loan statement: the principal still owed, which goes to Accounts as a debt.
+    loan_balance: Decimal | None = None
+
+    @property
+    def loan_type(self) -> str:
+        return "Mortgage" if "mortgage" in f"{self.subcategory} {self.provider}".lower() else "Loan"
 
     @property
     def key(self) -> str:
@@ -214,6 +220,7 @@ BILL_SCHEMA = _obj(
         "usage": _STR,
         "category": _STR,
         "subcategory": _STR,
+        "loan_balance": _NUM_OR_NULL,
     }
 )
 _HOLDING = _obj(
@@ -234,6 +241,7 @@ INVESTMENT_SCHEMA = _obj(
         "account_type": {"type": "string", "enum": INVESTMENT_TYPES},
         "period_start": _DATE,
         "period_end": _DATE,
+        "beginning_value": _NUM_OR_NULL,
         "ending_value": _NUM,
         "contributions": _NUM_OR_NULL,
         "withdrawals": _NUM_OR_NULL,
@@ -246,7 +254,8 @@ HOLDINGS_RULES = """List every position the account holds at the end of the peri
 positions section: symbol, name, quantity, price, market value, and cost basis where shown. Include cash and money
 market or sweep balances as positions (symbol Cash if they have no ticker). Skip subtotal and total lines.
 contributions, withdrawals, income (dividends, interest, capital gain distributions) and fees are this period's
-totals from the account summary, as positive numbers, or null if the statement doesn't show them."""
+totals from the account summary, as positive numbers, or null if the statement doesn't show them. beginning_value is
+the account's total value at the start of the period (beginning balance), or null if not shown."""
 VALUE_TOLERANCE = Decimal("0.002")  # holdings may be rounded to the dollar; their sum must be this close
 
 SYSTEM = (
@@ -513,6 +522,7 @@ class DocumentReader:
             acct_type = acct_type.capitalize()
         account = Account(institution=institution, last4=_last4(a.get("account_last4")), type=acct_type)
         period_start = _date(a.get("period_start"))
+        beginning = _money_or_none(a.get("beginning_value"))
         st = Statement(
             account=account,
             balance=value,
@@ -523,6 +533,9 @@ class DocumentReader:
             holdings=holdings,
             holdings_date=end if holdings else None,
         )
+        if beginning is not None and period_start is not None and period_start < end:
+            # The value when the period began gives net worth one more point back in time.
+            st.opening_balance, st.opening_date = beginning, period_start - dt.timedelta(days=1)
         period = f"{period_start} to {end}" if period_start else f"ending {end}"
         for key, action, flow, sign in (
             ("contributions", "contributions", FLOW_CONTRIBUTION, 1),
@@ -579,7 +592,9 @@ class DocumentReader:
             f"This is a bill from {institution or 'a provider'}. Give the provider's name as a person would say it, "
             "the bill (statement) date, the due date, the service period, the total amount due now (negative for a "
             "credit), the usage in words if shown (for example '642 kWh' or '4,200 gal'), and the budget category "
-            f"and subcategory that fit best, from this list:\n{listing}{feedback}\n\n" + _text_block(pages[:4]),
+            f"and subcategory that fit best, from this list:\n{listing}\nFor a mortgage or loan statement, "
+            "loan_balance is the principal balance still owed (not the payment due); otherwise null."
+            f"{feedback}\n\n" + _text_block(pages[:4]),
             BILL_SCHEMA,
         )
         provider = " ".join(str(a.get("provider") or institution).split())[:80]
@@ -594,7 +609,10 @@ class DocumentReader:
             period_end=_date(a.get("period_end")),
             last4=_last4(a.get("account_last4")),
             usage=" ".join(str(a.get("usage") or "").split())[:60],
+            loan_balance=_money_or_none(a.get("loan_balance")),
         )
+        if bill.loan_balance is not None:
+            bill.loan_balance = abs(bill.loan_balance)
         if bill.bill_date is None and bill.due_date is None:
             raise CheckFailed("Neither the bill date nor the due date is readable.")
         category, subcategory = str(a.get("category") or "").strip(), str(a.get("subcategory") or "").strip()

@@ -334,6 +334,43 @@ def test_net_worth_works_back_and_signs_debts():
     assert (december.cash, december.estimated) == (D("1075"), [])
 
 
+def test_net_worth_change_leaves_out_accounts_counted_for_the_first_time():
+    savings = inv.AccountHistory("Savings", inv.GROUP_CASH, snapshots=[(dt.date(2026, 10, 31), D("1000"))])
+    savings.snapshots.append((dt.date(2026, 11, 30), D("1100")))
+    ira = inv.AccountHistory("IRA", inv.GROUP_RETIREMENT, snapshots=[(dt.date(2026, 11, 30), D("5000"))])
+    october, november = inv.net_worth_by_month([savings, ira], dt.date(2026, 11, 30))
+    assert (october.change, october.new_accounts) == (None, [])
+    # Net worth rose 5,100, but only 100 of it is a change: the IRA's statement is simply new.
+    assert (november.net_worth - october.net_worth, november.change, november.new_accounts) == (
+        D("5100"),
+        D("100"),
+        ["IRA"],
+    )
+
+
+def test_pdf_beginning_value_adds_history(env, make_pdf):
+    drive, folders, store, book, _ = env
+    answer = investment_answer(beginning_value=1400.00)
+    reader = DocumentReader(ScriptedLLM(d.INVESTMENT, investment=answer))
+    (st,) = reader.read(PAGES).statements
+    assert (st.opening_balance, st.opening_date) == (D("1400.00"), dt.date(2026, 10, 31))
+    pipeline = Pipeline(drive, book, folders, now=lambda: NOW, reader=reader, ocr=None)
+    drive.put(folders.new, "statement.pdf", make_pdf([["Example investment statement text, long enough to count"]]))
+    pipeline.run_once()
+    assert sorted((b["date"], b["balance"]) for b in rows(store, schema.BALANCES)) == [
+        ("2026-10-31", "1400"),
+        ("2026-11-30", "1500"),
+    ]
+    nw = rows(store, schema.NET_WORTH)
+    assert [(r["month"], r["retirement"], r["change"]) for r in nw][:2] == [
+        ("2026-10-31", "1400", ""),
+        ("2026-11-30", "1500", "100"),
+    ]
+    # No beginning value shown: nothing made up.
+    (st,) = DocumentReader(ScriptedLLM(d.INVESTMENT, investment=investment_answer())).read(PAGES).statements
+    assert st.opening_balance is None
+
+
 def test_group_of():
     assert inv.group_of("Credit card") == inv.GROUP_DEBTS
     assert inv.group_of("roth ira") == inv.GROUP_RETIREMENT

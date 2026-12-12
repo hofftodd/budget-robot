@@ -253,10 +253,16 @@ class _Builder:
         prev = i.net_worth[-2] if len(i.net_worth) > 1 else {}
         net = _num(nw.get("net_worth", ""))
         if nw:
-            change = net - _num(prev.get("net_worth", "")) if prev else None
+            change: Decimal | None = None
+            if (nw.get("change") or "").strip():
+                change = _num(nw.get("change", ""))  # leaves out accounts counted for the first time
+            elif prev:
+                change = net - _num(prev.get("net_worth", ""))
             sub_nw = (
                 f"{'Up' if change >= 0 else 'Down'} ${abs(change):,.0f} since last month" if change is not None else ""
             )
+            if (nw.get("new_accounts") or "").strip():
+                sub_nw += " (new accounts not counted as a gain)"
         else:
             sub_nw = "Appears once statements with balances are in"
         homes = _num(nw.get("property", ""))
