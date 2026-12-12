@@ -142,6 +142,33 @@ def test_accepting_a_suggestion_saves_a_rule_and_fills_in_the_rows():
     assert a.run().accepted == 0  # applied once
 
 
+def test_many_accepts_read_and_write_the_rules_tab_once():
+    names = [f"Example Shop {i}" for i in range(30)]
+    store, book = make_book([(n, -10) for n in names])
+    llm = FakeLLM(quick={}, researched={n: ("Shopping", "General & online", 0.6, "A shop") for n in names})
+    a = Assistant(book, llm, None, now=lambda: NOW)
+    a.run()
+    store.update(schema.RESEARCH, [(r.row, {"decision": "accept"}) for r in store.read(schema.RESEARCH)])
+
+    calls = {"read": 0, "append": 0}
+    real_read, real_append = store.read, store.append
+
+    def read(tab):
+        calls["read"] += tab == schema.RULES
+        return real_read(tab)
+
+    def append(tab, new_rows):
+        calls["append"] += tab == schema.RULES
+        return real_append(tab, new_rows)
+
+    store.read, store.append = read, append  # type: ignore[method-assign]
+    result = a.run()
+
+    assert result.accepted == 30 and len(book.rules()) == 30
+    assert calls == {"read": 2, "append": 1}  # one read to skip known ids (+ the book.rules() above), one write
+    assert a.run().accepted == 0
+
+
 def test_rejecting_and_bad_categories():
     store, book = make_book([("Mystery Co", -5), ("Other Co", -6)])
     a = Assistant(book, FakeLLM({}, {}), None, now=lambda: NOW)
