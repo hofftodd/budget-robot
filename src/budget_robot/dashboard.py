@@ -679,18 +679,23 @@ def requests(
                 "properties": {
                     "sheetId": sheet_id,
                     "index": 0,
+                    "hidden": False,
                     "tabColorStyle": {"rgbColor": rgb(NAVY)},
                     "gridProperties": {"hideGridlines": True, "frozenRowCount": 0},
                 },
-                "fields": "index,tabColorStyle,gridProperties.hideGridlines,gridProperties.frozenRowCount",
+                "fields": "index,hidden,tabColorStyle,gridProperties.hideGridlines,gridProperties.frozenRowCount",
             }
         },
-        # The other tabs follow in schema.TAB_ORDER. Placed front to back, each tab only ever moves left.
+        # The other tabs follow in schema.TAB_ORDER, back-office ones hidden. Placed front to back, each tab only
+        # ever moves left.
         *(
-            {"updateSheetProperties": {"properties": {"sheetId": tab_id, "index": i}, "fields": "index"}}
-            for i, tab_id in enumerate(
-                (sheet_ids[t] for t in schema.TAB_ORDER if t in sheet_ids and sheet_ids[t] != sheet_id), start=1
-            )
+            {
+                "updateSheetProperties": {
+                    "properties": {"sheetId": sheet_ids[t], "index": i, "hidden": t in schema.HIDDEN_TABS},
+                    "fields": "index,hidden",
+                }
+            }
+            for i, t in enumerate((t for t in schema.TAB_ORDER if t in sheet_ids and sheet_ids[t] != sheet_id), start=1)
         ),
         {
             "updateDimensionProperties": {
