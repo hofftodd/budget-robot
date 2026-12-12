@@ -49,21 +49,26 @@ POSITION_ALIASES: dict[str, list[str]] = {
 }
 ACTIVITY_ALIASES: dict[str, list[str]] = {
     "date": ["run date", "trade date", "date", "transaction date", "activity date", "process date", "settlement date"],
-    "action": ["action", "transaction type", "activity", "type", "transaction"],
-    "symbol": POSITION_ALIASES["symbol"],
+    # Some exports (robo-advisors') say what happened only in a description column next to a security column.
+    "action": ["action", "transaction type", "activity", "type", "transaction", "description"],
+    "symbol": [*POSITION_ALIASES["symbol"], "security"],
     "security": [
         "description",
         "investment name",
         "security description",
         "security name",
+        "investment",
         "transaction description",
         "name",
     ],
-    "quantity": ["quantity", "shares", "units", "qty"],
+    "quantity": ["quantity", "shares", "units", "qty", "shares/units"],
     "price": ["price", "price ($)", "share price", "unit price"],
     "amount": ["amount", "amount ($)", "net amount", "principal amount", "total amount", "net amount ($)"],
-    "account": POSITION_ALIASES["account"],
+    "account": [*POSITION_ALIASES["account"], "plan number"],
+    "account_name": ["plan name", "account type", "registration"],
 }
+# A workplace plan's export (a 401(k) provider's site) names the plan, not the kind of account.
+PLAN_WORDS = {"plan number", "plan name"}
 DATE_WORDS = {"date", "run date", "trade date", "transaction date", "settlement date", "activity date", "as of"}
 SCAN_ROWS = 25
 
@@ -87,8 +92,11 @@ ACTIONS: list[tuple[re.Pattern[str], str, str]] = [
     (re.compile(r"DIVIDEND|\bDIV\b"), "dividend", FLOW_INCOME),
     (re.compile(r"INTEREST"), "interest", FLOW_INCOME),
     (re.compile(r"CAP(ITAL)? ?GAIN|\bCG\b|LT CAP|ST CAP"), "capital gain", FLOW_INCOME),
+    (re.compile(r"REALIZED GAIN|GAIN/LOSS"), "realized gain/loss", FLOW_OTHER),  # bookkeeping, not cash
+    (re.compile(r"EXCHANGE"), "exchange", FLOW_TRADE),  # one fund for another inside the account
     (re.compile(r"\bFEE|COMMISSION|ADVISORY|MANAGEMENT CHARGE|EXPENSE"), "fee", FLOW_FEE),
     (re.compile(r"BOUGHT|\bBUY|PURCHASE"), "buy", FLOW_TRADE),
+    (re.compile(r"\bTRADE"), "trade", FLOW_TRADE),
     (re.compile(r"\bSOLD|\bSELL|REDEMPTION|REDEEM"), "sell", FLOW_TRADE),
     (re.compile(r"CONTRIBUTION|DEPOSIT|FUNDS? (TRANSFER )?RECEIVED|TRANSFER IN"), "contribution", "+"),
     (re.compile(r"WITHDRAWAL|DISTRIBUTION|DISBURSEMENT|TRANSFER OUT"), "withdrawal", "-"),
@@ -174,6 +182,7 @@ def _as_of(rows: list[list[str]], header_idx: int, data_rows: set[int], name: st
 
 # Words in an account's name or registration, as an Accounts type.
 ACCOUNT_TYPE_WORDS = [
+    (re.compile(r"CASH RESERVE"), "Savings"),
     (re.compile(r"\bROTH\b"), "Roth IRA"),
     (re.compile(r"\bIRA\b|ROLLOVER"), "IRA"),
     (re.compile(r"401\s?\(?K\)?"), "401(k)"),
@@ -191,10 +200,12 @@ def account_type(text: str) -> str:
     return "Investment"
 
 
-def _account(raw: str, default: str, kind_text: str = "") -> tuple[str, Account]:
+def _account(raw: str, default: str, kind_text: str = "", plan: bool = False) -> tuple[str, Account]:
     raw = raw.strip()
     last4 = mask_account(raw) if raw and any(ch.isdigit() for ch in raw) else ""
     kind = account_type(f"{kind_text} {raw}")
+    if plan and kind == "Investment":
+        kind = "401(k)"
     name = f"{kind} ••{last4}" if last4 else (raw or default)
     return name, Account(institution="", last4=last4, type=kind, name=name if not last4 else "")
 
@@ -279,6 +290,10 @@ def parse_activity(rows: list[list[str]], header_idx: int, roles: dict[str, int]
     data = rows[header_idx + 1 :]
     fmt = detect_date_format([_cell(r, roles["date"]) for r in data if _cell(r, roles["date"]).strip()])
     default = PurePath(name).stem
+    plan = bool({_norm(c) for c in rows[header_idx]} & PLAN_WORDS)
+    # An export that shows every amount as positive (no sign for money out): withdrawals and fees are made negative.
+    amounts = [a for a in (parse_amount(_cell(r, roles["amount"])) for r in data) if a is not None]
+    unsigned = bool(amounts) and all(a >= 0 for a in amounts)
     by_account: dict[str, Statement] = {}
     for row in data:
         raw_date = _cell(row, roles["date"]).strip()
@@ -292,7 +307,11 @@ def parse_activity(rows: list[list[str]], header_idx: int, roles: dict[str, int]
         action_text = _cell(row, roles.get("action"))
         security = _cell(row, roles.get("security")).strip()
         action, flow, amount = classify(f"{action_text} {security}", amount)
-        acct_name, account = _account(_cell(row, roles.get("account")), default)
+        if unsigned and action in ("withdrawal", "fee"):
+            amount, flow = -amount, (FLOW_WITHDRAWAL if action == "withdrawal" else FLOW_FEE)
+        acct_name, account = _account(
+            _cell(row, roles.get("account")), default, _cell(row, roles.get("account_name")), plan
+        )
         st = by_account.setdefault(acct_name, Statement(account=account, match_by_last4=True))
         st.activity.append(
             Activity(

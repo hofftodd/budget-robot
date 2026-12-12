@@ -147,6 +147,7 @@ def holding(symbol, value, kind="fund"):
         "value": value,
         "cost_basis": None,
         "security_type": kind,
+        "account_last4": "",
     }
 
 
@@ -162,6 +163,7 @@ def investment_answer(**over):
         "income": 2.50,
         "fees": None,
         "holdings": [holding("EXTM", 1000.00), holding("", 500.00, "cash")],
+        "other_accounts": [],
     }
     answer.update(over)
     return answer
@@ -180,6 +182,50 @@ def test_pdf_holdings_and_totals():
         (d.STATEMENT_TOTAL, "income", D("2.50")),
     ]
     assert "2 holding(s)" in doc.summary
+
+
+def test_pdf_statement_with_two_accounts(env, make_pdf):
+    roth = {
+        "account_last4": "7001",
+        "account_type": "Roth IRA",
+        "beginning_value": 400.00,
+        "ending_value": 450.00,
+        "contributions": None,
+        "withdrawals": None,
+        "income": 5.00,
+        "fees": None,
+        "holdings": [],
+    }
+    # The reader lists the Roth's position with the first account's, tagged with the Roth's last 4.
+    answer = investment_answer(
+        holdings=[
+            holding("EXTM", 1000.00),
+            holding("", 500.00, "cash"),
+            {**holding("EXBDX", 450.00), "account_last4": "7001"},
+        ],
+        other_accounts=[roth],
+    )
+    doc = DocumentReader(ScriptedLLM(d.INVESTMENT, investment=answer)).read(PAGES)
+    ira, roth_st = doc.statements
+    assert (ira.account.type, ira.account.last4, ira.balance, len(ira.holdings)) == ("IRA", "4321", D("1500.00"), 2)
+    assert (roth_st.account.type, roth_st.account.last4, roth_st.balance) == ("Roth IRA", "7001", D("450.00"))
+    assert [h.symbol for h in roth_st.holdings] == ["EXBDX"]
+    assert roth_st.opening_balance == D("400.00")
+    assert "2 accounts, value 1,950.00" in doc.summary
+
+    drive, folders, store, book, _ = env
+    reader = DocumentReader(ScriptedLLM(d.INVESTMENT, investment=answer))
+    pipeline = Pipeline(drive, book, folders, now=lambda: NOW, reader=reader, ocr=None)
+    drive.put(folders.new, "statement.pdf", make_pdf([["Example investment statement text, long enough to count"]]))
+    pipeline.run_once()
+    assert [(a["type"], a["last4"], a["balance"]) for a in rows(store, schema.ACCOUNTS)] == [
+        ("IRA", "4321", "1500"),
+        ("Roth IRA", "7001", "450"),
+    ]
+    assert len(rows(store, schema.HOLDINGS)) == 3
+    assert {a["account"] for a in rows(store, schema.INVESTMENTS)} == {
+        a["account"] for a in rows(store, schema.ACCOUNTS)
+    }
 
 
 def test_pdf_holdings_must_add_up():
@@ -234,6 +280,86 @@ def test_import_brokerage(env, fixture_bytes):
     (f,) = pipeline.run_once().files
     assert f.duplicates == 6 and len(rows(store, schema.INVESTMENTS)) == 6
     assert len(rows(store, schema.BALANCES)) == 1
+
+
+def test_workplace_plan_history(env, fixture_bytes):
+    drive, folders, store, _, pipeline = env
+    (st,) = tabular.parse(fixture_bytes("plan_history.csv"), "transactionHistory.csv", {}).statements
+    assert (st.account.type, st.account.last4) == ("401(k)", "5501")  # a plan export doesn't say 401(k)
+    assert [(a.action, a.flow, a.amount) for a in st.activity] == [
+        ("contribution", "contribution", D("337.48")),
+        ("contribution", "contribution", D("1196.05")),
+        ("exchange", "trade", D("-68882.64")),
+        ("exchange", "trade", D("68882.64")),
+        ("realized gain/loss", "other", D("-573.96")),
+        ("fee", "fee", D("-3.00")),
+    ]
+    assert st.activity[0].security == "EXAMPLE TARGET 2030" and st.activity[1].quantity == D("30.906")
+
+    # The 401(k) came in from a statement that showed no account number: the history joins it.
+    store.append(
+        schema.ACCOUNTS,
+        [
+            {
+                "account": "Example Funds 401(k)",
+                "institution": "Example Funds",
+                "type": "401(k)",
+                "balance": "1000",
+                "balance_date": "2026-12-09",
+                "source": "pdf",
+                "key": "Example Funds|401(k)|",
+            }
+        ],
+    )
+    drive.put(folders.new, "transactionHistory.csv", fixture_bytes("plan_history.csv"))
+    (f,) = pipeline.run_once().files
+    assert (f.status, f.rows_added) == ("imported", 0)
+    assert rows(store, schema.TRANSACTIONS) == []  # none of it is bank activity
+    assert len(rows(store, schema.ACCOUNTS)) == 1
+    acts = rows(store, schema.INVESTMENTS)
+    assert len(acts) == 6 and {a["account"] for a in acts} == {"Example Funds 401(k)"}
+
+
+def test_robo_advisor_activity_named_in_words(env, fixture_bytes):
+    drive, folders, store, _, pipeline = env
+    sts = tabular.parse(fixture_bytes("robo_activity.csv"), "activity_csv_export.csv", {}).statements
+    by = {st.account.type: st for st in sts}
+    assert set(by) == {"Roth IRA", "IRA", "Investment", "Savings"}
+    assert [(a.action, a.flow, a.amount, a.symbol) for a in by["Roth IRA"].activity] == [
+        ("contribution", "contribution", D("500.00"), ""),
+        ("trade", "trade", D("146.80"), "EXTM"),
+    ]
+    # Every amount in the file is positive: money out is made negative.
+    (w,) = by["Investment"].activity
+    assert (w.action, w.flow, w.amount) == ("withdrawal", "withdrawal", D("-250.00"))
+
+    # Accounts from statements, one of each kind: the export's rows join them.
+    for kind, last4 in (("IRA", "4321"), ("Roth IRA", "7001"), ("Brokerage", "5552")):
+        store.append(
+            schema.ACCOUNTS,
+            [
+                {
+                    "account": f"Example Robo {kind} ••{last4}",
+                    "institution": "Example Robo",
+                    "type": kind,
+                    "last4": last4,
+                    "balance": "1000",
+                    "balance_date": "2026-12-09",
+                    "source": "pdf",
+                    "key": f"Example Robo|{kind}|{last4}",
+                }
+            ],
+        )
+    drive.put(folders.new, "activity_csv_export.csv", fixture_bytes("robo_activity.csv"))
+    (f,) = pipeline.run_once().files
+    assert f.status == "imported" and rows(store, schema.TRANSACTIONS) == []
+    acts = rows(store, schema.INVESTMENTS)
+    assert sorted({a["account"] for a in acts}) == [
+        "Cash Reserve",  # a cash account of its own, not one of the investment accounts
+        "Example Robo Brokerage ••5552",
+        "Example Robo IRA ••4321",
+        "Example Robo Roth IRA ••7001",
+    ]
 
 
 def test_export_reuses_the_ofx_account(env, fixture_bytes):

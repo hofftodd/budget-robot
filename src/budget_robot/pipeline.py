@@ -107,6 +107,15 @@ def _existing_transaction(rec: Record) -> Transaction | None:
     )
 
 
+def _same_kind(r: Record, kind: str, brokerage_too: bool) -> bool:
+    """An account row from a statement (institution|type|last4) whose type is this one."""
+    key = r.get("key")
+    if key.count("|") != 2 or key.startswith("|"):
+        return False
+    have = r.get("type")
+    return have == kind or (brokerage_too and kind == "Investment" and have == "Brokerage")
+
+
 class Pipeline:
     def __init__(
         self,
@@ -415,15 +424,24 @@ class Pipeline:
         Such a statement (loose) reuses the one account in the Sheet with the same last 4; any other statement
         reuses one that was added from one of them.
         """
-        if account.key in accounts or not account.last4:
+        if account.key in accounts:
             return account
         same = [
             r
             for r in accounts.values()
-            if r.get("last4") == account.last4
+            if account.last4
+            and r.get("last4") == account.last4
             and r.get("key").count("|") == 2
             and (loose or r.get("source") in LOOSE_SOURCES)
         ]
+        if not same and loose and account.last4:
+            # A statement that showed no account number (a 401(k) read from a PDF, say): the one account of the
+            # same type without last 4 digits.
+            same = [r for r in accounts.values() if not r.get("last4") and _same_kind(r, account.type, False)]
+        elif not same and loose and account.type != "Savings":
+            # An export that names accounts only in words ("Roth IRA", "Joint Automated Investing"): the one
+            # account in the Sheet of that kind.
+            same = [r for r in accounts.values() if _same_kind(r, account.type, True)]
         if len(same) != 1:
             return account
         institution, type_, last4 = same[0].get("key").split("|")
