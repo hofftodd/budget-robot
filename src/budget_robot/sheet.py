@@ -273,10 +273,12 @@ class GoogleSheetStore:
 
     def format_tabs(self) -> int:
         """Apply sheet_format's look to every tab the worker knows. Returns the number of tabs styled."""
-        from budget_robot.sheet_format import format_requests
+        from budget_robot.sheet_format import PROTECT_NOTE, format_requests
 
         meta = self.api.get(
-            spreadsheetId=self.id, fields="sheets(properties(sheetId,title),conditionalFormats,bandedRanges)"
+            spreadsheetId=self.id,
+            fields="sheets(properties(sheetId,title),conditionalFormats,bandedRanges,"
+            "protectedRanges(protectedRangeId,description))",
         ).execute(num_retries=RETRIES)
         requests: list[dict[str, Any]] = []
         styled = 0
@@ -293,6 +295,10 @@ class GoogleSheetStore:
                 s["properties"]["sheetId"],
                 old_rules=len(s.get("conditionalFormats", [])),
                 old_bandings=[b["bandedRangeId"] for b in s.get("bandedRanges", [])],
+                # Only the protections it added itself; any you set up are left alone.
+                old_protections=[
+                    p["protectedRangeId"] for p in s.get("protectedRanges", []) if p.get("description") == PROTECT_NOTE
+                ],
             )
             styled += 1
         if requests:

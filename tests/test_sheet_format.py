@@ -1,6 +1,6 @@
 from budget_robot import schema
 from budget_robot.sheet import GoogleSheetStore
-from budget_robot.sheet_format import format_requests
+from budget_robot.sheet_format import PROTECT_NOTE, format_requests
 
 
 def kinds(reqs):
@@ -82,7 +82,15 @@ def test_format_tabs_sends_one_batch():
 
         def get(self, **kw):
             sheets = [
-                {"properties": {"title": schema.BUDGET, "sheetId": 2}, "conditionalFormats": [{}], "bandedRanges": []},
+                {
+                    "properties": {"title": schema.BUDGET, "sheetId": 2},
+                    "conditionalFormats": [{}],
+                    "bandedRanges": [],
+                    "protectedRanges": [
+                        {"protectedRangeId": 31, "description": PROTECT_NOTE},
+                        {"protectedRangeId": 32, "description": "a lock you set yourself"},
+                    ],
+                },
                 {"properties": {"title": "My notes", "sheetId": 9}},
             ]
             return Call("meta", kw, {"sheets": sheets})
@@ -100,3 +108,35 @@ def test_format_tabs_sends_one_batch():
     reqs = kw["body"]["requests"]
     assert reqs[0] == {"deleteConditionalFormatRule": {"sheetId": 2, "index": 0}}
     assert all(r[next(iter(r))].get("range", {}).get("sheetId", 2) == 2 for r in reqs)
+    deleted = [r["deleteProtectedRange"]["protectedRangeId"] for r in reqs if "deleteProtectedRange" in r]
+    assert deleted == [31]  # only the worker's own protections are replaced
+
+
+def _protections(reqs):
+    out = []
+    for r in reqs:
+        if "addProtectedRange" in r:
+            p = r["addProtectedRange"]["protectedRange"]
+            assert p["warningOnly"] is True and p["description"] == PROTECT_NOTE
+            g = p["range"]
+            out.append((g["startRowIndex"], g.get("endRowIndex"), g["startColumnIndex"], g["endColumnIndex"]))
+    return out
+
+
+def test_header_rows_and_worker_columns_are_read_only():
+    headers = [*schema.TABS[schema.TRANSACTIONS], "my_column"]
+    col = {h: j for j, h in enumerate(headers)}
+    got = _protections(format_requests(schema.TRANSACTIONS, headers, 7))
+    assert got[0] == (0, 1, 0, len(headers))  # the whole header row
+    locked = {j for _, _, a, b in got[1:] for j in range(a, b)}
+    for h in ("id", "date", "payee", "amount", "payee_raw", "imported_at"):
+        assert col[h] in locked
+    for h in ("category", "subcategory", "status", "notes", "my_column"):
+        assert col[h] not in locked
+    # Neighbouring locked columns share one protected range.
+    assert got[1] == (1, None, col["id"], col["amount"] + 1)
+
+
+def test_tabs_that_are_yours_only_lock_the_header():
+    headers = schema.TABS[schema.RULES]
+    assert _protections(format_requests(schema.RULES, headers, 3)) == [(0, 1, 0, len(headers))]

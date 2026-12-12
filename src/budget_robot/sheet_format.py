@@ -165,6 +165,33 @@ DROPDOWNS: dict[str, dict[str, list[str] | str]] = {
     },
 }
 
+# Read-only in the Sheet: every header row, and the columns the worker fills in. Warning-only protection: anyone
+# who edits them (a sort that takes in the header row, a typed-over amount) is asked to confirm first, while the
+# worker's API writes and every column meant for people work as before. Tabs that are yours throughout only get
+# their header row protected. Columns you add yourself are never protected.
+PROTECT_NOTE = "Budget Robot: filled in by the worker. Edit the yellow columns instead."
+HEADER_ONLY_TABS = {schema.CATEGORIES, schema.RULES}
+
+
+def protected_columns(tab: str, headers: list[str]) -> list[tuple[int, int]]:
+    """Runs of columns (start, end exclusive) below the header that the worker owns."""
+    if tab in HEADER_ONLY_TABS or tab not in schema.TABS:
+        return []
+    owned = set(schema.TABS[tab]) - set(INPUT_COLUMNS.get(tab, []))
+    runs: list[tuple[int, int]] = []
+    for j, h in enumerate(headers):
+        if h in owned:
+            if runs and runs[-1][1] == j:
+                runs[-1] = (runs[-1][0], j + 1)
+            else:
+                runs.append((j, j + 1))
+    return runs
+
+
+def _protect(rng: dict[str, int]) -> Request:
+    return {"addProtectedRange": {"protectedRange": {"range": rng, "description": PROTECT_NOTE, "warningOnly": True}}}
+
+
 FILTERED_TABS = {
     schema.TRANSACTIONS,
     schema.SUBSCRIPTIONS,
@@ -215,6 +242,7 @@ def format_requests(
     *,
     old_rules: int = 0,
     old_bandings: list[int] | None = None,
+    old_protections: list[int] | None = None,
 ) -> list[Request]:
     """Every request to style one tab, starting by removing the banding and highlights it put there before."""
     n = len(headers)
@@ -226,6 +254,8 @@ def format_requests(
         reqs.append({"deleteBanding": {"bandedRangeId": band_id}})
     for _ in range(old_rules):
         reqs.append({"deleteConditionalFormatRule": {"sheetId": sheet_id, "index": 0}})
+    for protection_id in old_protections or []:
+        reqs.append({"deleteProtectedRange": {"protectedRangeId": protection_id}})
 
     # Tab color, frozen header.
     props: dict[str, Any] = {"sheetId": sheet_id, "gridProperties": {"frozenRowCount": 1}}
@@ -350,6 +380,17 @@ def format_requests(
 
     # Highlights.
     reqs.extend(_highlights(tab, col, sheet_id, n))
+
+    # Read-only parts.
+    reqs.append(
+        _protect(
+            {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": n}
+        )
+    )
+    for start, end in protected_columns(tab, headers):
+        reqs.append(
+            _protect({"sheetId": sheet_id, "startRowIndex": 1, "startColumnIndex": start, "endColumnIndex": end})
+        )
 
     if tab in FILTERED_TABS:
         reqs.append(
