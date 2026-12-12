@@ -10,6 +10,8 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import re
+from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Protocol
@@ -17,12 +19,13 @@ from typing import Any, Protocol
 from budget_robot import investments as inv
 from budget_robot import schema
 from budget_robot.categorize import STATUS_AUTO, STATUS_REVIEW, STATUS_REVIEWED, Rule, clean_payee, to_decimal
-from budget_robot.documents import BILL_NOTHING_DUE, BILL_UNPAID, STUB_WAITING, Bill, Paystub
-from budget_robot.models import Account, Activity, Holding, Transaction, mask_numbers
+from budget_robot.documents import BILL_NOTHING_DUE, BILL_UNPAID, STATEMENT_TOTAL, STUB_WAITING, Bill, Paystub
+from budget_robot.models import FLOW_OTHER, Account, Activity, Holding, Transaction, mask_numbers
 from budget_robot.parsers.tabular import Profile
 from budget_robot.recurring import Recurring
 
 log = logging.getLogger(__name__)
+_PERIOD = re.compile(r"\d{4}-\d{2}-\d{2}")  # the dates in a statement total's description ("..., 2026-01-01 to ...")
 
 
 class Formula(str):
@@ -1126,6 +1129,33 @@ class Book:
 
     def activity(self) -> list[Record]:
         return self.store.read(schema.INVESTMENTS)
+
+    def supersede_statement_totals(self) -> int:
+        """A PDF's period totals (contributions, income...) stand in only until an export gives the activity itself.
+
+        Once an account has detailed rows inside a total's period, the total counts as `other`, so the Dashboard
+        doesn't count the same money twice. Returns how many totals were set aside.
+        """
+        records = self.activity()
+        detail: dict[str, list[dt.date]] = defaultdict(list)
+        for r in records:
+            d = parse_sheet_date(r.get("date"))
+            if r.get("action") != STATEMENT_TOTAL and d is not None:
+                detail[r.get("account")].append(d)
+        fixes: list[tuple[int, Row]] = []
+        for r in records:
+            if r.get("action") != STATEMENT_TOTAL or r.get("flow") == FLOW_OTHER or r.row < 2:
+                continue
+            days = [parse_sheet_date(x) for x in _PERIOD.findall(r.get("description"))]
+            end = parse_sheet_date(r.get("date"))
+            start = days[0] if days and days[0] is not None else end
+            if start is None or end is None:
+                continue
+            if any(start <= d <= end for d in detail.get(r.get("account"), [])):
+                fixes.append((r.row, {"flow": FLOW_OTHER}))
+        if fixes:
+            self.store.update(schema.INVESTMENTS, fixes)
+        return len(fixes)
 
     def add_activity(self, items: list[Activity], source_file: str, now: dt.datetime) -> int:
         if not items:

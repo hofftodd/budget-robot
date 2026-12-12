@@ -200,6 +200,7 @@ class Pipeline:
         if sync:
             self._sync_manual_accounts()
         try:
+            self.book.supersede_statement_totals()
             self.book.match_investment_transfers()
             self.book.write_net_worth(self.now().date())
             self.book.write_dashboard(self.now())

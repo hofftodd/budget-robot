@@ -339,6 +339,14 @@ def _money(value: Any, what: str) -> Decimal:
         raise CheckFailed(f"{what} is missing or not a number.") from e
 
 
+def _has_something(part: Any) -> bool:
+    """Another account on a statement worth an Accounts row: not an empty one listed at $0 with nothing in it."""
+    if not isinstance(part, dict):
+        return False
+    figures = ("ending_value", "beginning_value", "contributions", "withdrawals", "income", "fees")
+    return bool(part.get("holdings")) or any(_money_or_none(part.get(k)) for k in figures)
+
+
 def _money_or_none(value: Any) -> Decimal | None:
     try:
         return _money(value, "")
@@ -521,7 +529,7 @@ class DocumentReader:
         if end is None:
             raise CheckFailed("The statement end date is missing.")
         period_start = _date(a.get("period_start"))
-        parts: list[dict[str, Any]] = [a] + [o for o in a.get("other_accounts") or [] if isinstance(o, dict)]
+        parts: list[dict[str, Any]] = [a] + [o for o in a.get("other_accounts") or [] if _has_something(o)]
         last4s = [_last4(p.get("account_last4")) for p in parts]
         raw: list[list[Any]] = [list(p.get("holdings") or []) for p in parts]
         for start, chunk in chunks[1:]:
@@ -540,7 +548,7 @@ class DocumentReader:
             fresh = 0
             for o in more.get("other_accounts") or []:
                 n = _last4(o.get("account_last4")) if isinstance(o, dict) else ""
-                if isinstance(o, dict) and n and n not in last4s:
+                if _has_something(o) and n and n not in last4s:
                     parts.append(o)
                     last4s.append(n)
                     raw.append(list(o.get("holdings") or []))
